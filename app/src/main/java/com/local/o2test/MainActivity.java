@@ -257,6 +257,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 }
                 if (isActive && !"1/1".equals(currentBreathRatio)) {
                     runOnUiThread(() -> applyBreathRatioSelection("1/1", false));
+                } else {
+                    runOnUiThread(() -> updatePresetButtonsState());
                 }
             }
 
@@ -411,23 +413,30 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
-     * Управление доступностью кнопок «1/1» и «1/2»:
-     * активны только при запущенной сессии (isRecording) на тренировочных фазах и
-     * неактивны до старта, после остановки и во время фазы «Тест PSTI».
+     * Управление доступностью и полярной деактивацией кнопок «1/1» и «1/2»:
+     * активны только при активной модуляции (isRecording && isCalibrationCompleted)
+     * на тренировочных фазах вне теста частоты Майера и вне фазы «Тест PSTI».
+     * Во время работы режима модуляции кнопка текущего выбранного режима деактивирована,
+     * а кнопка альтернативного режима активирована.
      */
     private void updatePresetButtonsState() {
         if (ui == null) return;
+
         boolean isPostiActive = isBound && hrvService != null && hrvService.isPostiTraceActive();
-        boolean canUsePresets = isRecording && !isPostiActive;
-        float alpha = canUsePresets ? 1.0f : PRESET_DISABLED_ALPHA;
+        boolean isMayerActive = mayerTestManager != null && mayerTestManager.isMayerTestModeActive();
+        boolean canUsePresets = isRecording && isCalibrationCompleted && !isPostiActive && !isMayerActive;
+
+        boolean is1of2Selected = "1/2".equals(currentBreathRatio);
+        boolean enable1of1 = canUsePresets && is1of2Selected;
+        boolean enable1of2 = canUsePresets && !is1of2Selected;
 
         if (ui.btnPreset1of1 != null) {
-            ui.btnPreset1of1.setEnabled(canUsePresets);
-            ui.btnPreset1of1.setAlpha(alpha);
+            ui.btnPreset1of1.setEnabled(enable1of1);
+            ui.btnPreset1of1.setAlpha(enable1of1 ? 1.0f : PRESET_DISABLED_ALPHA);
         }
         if (ui.btnPreset1of2 != null) {
-            ui.btnPreset1of2.setEnabled(canUsePresets);
-            ui.btnPreset1of2.setAlpha(alpha);
+            ui.btnPreset1of2.setEnabled(enable1of2);
+            ui.btnPreset1of2.setAlpha(enable1of2 ? 1.0f : PRESET_DISABLED_ALPHA);
         }
     }
 
@@ -643,6 +652,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     currentMayerTestStartTimeMs = 0L;
                     applyBreathRatioSelection("1/1", false);
                     updateMayerTestButtonAvailability();
+                    updatePresetButtonsState();
                 });
             }
 
