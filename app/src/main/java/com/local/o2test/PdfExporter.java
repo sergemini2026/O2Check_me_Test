@@ -3,8 +3,10 @@ package com.local.o2test;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Shader;
 import android.graphics.pdf.PdfDocument;
 import android.os.Environment;
 import android.text.Layout;
@@ -729,6 +731,27 @@ public class PdfExporter {
                         }
                     }
 
+                    float modSec = s.getModulationSec() > 0 ? s.getModulationSec() : 10.0f;
+                    String ratioLabel = isPstiPhase ? "--" : ("1/2".equals(s.getBreathRatio()) ? "1/2" : "1/1");
+
+                    if (!isPstiPhase && !isTestModeCurrent && "1/2".equals(ratioLabel)) {
+                        float rowTop = currentYLog - 8f;
+                        float rowBottom = currentYLog + 6f;
+                        LinearGradient ratio1of2Gradient = new LinearGradient(
+                                MARGIN,
+                                rowTop,
+                                PAGE_WIDTH - MARGIN,
+                                rowBottom,
+                                Color.parseColor("#E0F2FE"),
+                                Color.parseColor("#BAE6FD"),
+                                Shader.TileMode.CLAMP
+                        );
+                        Shader previousShader = fillPaint.getShader();
+                        fillPaint.setShader(ratio1of2Gradient);
+                        canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
+                        fillPaint.setShader(previousShader);
+                    }
+
                     if (isTestModeCurrent) {
                         fillPaint.setColor(Color.parseColor("#FDF2F8"));
                         canvasN.drawRect(MARGIN, currentYLog - 8, PAGE_WIDTH - MARGIN, currentYLog + 6, fillPaint);
@@ -753,9 +776,6 @@ public class PdfExporter {
                     canvasN.drawText(String.format(Locale.US, "%.0f", s.getTotalPower()), MARGIN + 290, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.2f", s.getSampleEntropy()), MARGIN + 340, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.2f", s.getDfaAlpha1()), MARGIN + 392, currentYLog, textPaint);
-
-                    float modSec = s.getModulationSec() > 0 ? s.getModulationSec() : 10.0f;
-                    String ratioLabel = isPstiPhase ? "--" : ("1/2".equals(s.getBreathRatio()) ? "1/2" : "1/1");
                     canvasN.drawText(String.format(Locale.US, "%.1f с (%s)", modSec, ratioLabel), MARGIN + 440, currentYLog, textPaint);
 
                     currentYLog += 18;
