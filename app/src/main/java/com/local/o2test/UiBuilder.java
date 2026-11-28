@@ -8,6 +8,7 @@ import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
@@ -424,17 +425,27 @@ public class UiBuilder {
 
     /**
      * Создает круглую кнопку с белой заливкой и ровным оранжевым ободом,
-     * согласованным по цвету с ободом циферблата пейсера.
+     * согласованным по цвету с ободом циферблата пейсера, а также приглушенное
+     * состояние при state_enabled = false.
      */
     private static Button createPacerTopRimButton(Context context, String label, int sizeDp) {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         int sizePx = (int) (sizeDp * dm.density);
         int strokePx = Math.max(2, (int) (2.5f * dm.density));
 
-        GradientDrawable background = new GradientDrawable();
-        background.setShape(GradientDrawable.OVAL);
-        background.setColor(Color.WHITE);
-        background.setStroke(strokePx, PACER_RIM_ORANGE_COLOR);
+        GradientDrawable enabledBg = new GradientDrawable();
+        enabledBg.setShape(GradientDrawable.OVAL);
+        enabledBg.setColor(Color.WHITE);
+        enabledBg.setStroke(strokePx, PACER_RIM_ORANGE_COLOR);
+
+        GradientDrawable disabledBg = new GradientDrawable();
+        disabledBg.setShape(GradientDrawable.OVAL);
+        disabledBg.setColor(0x66FFFFFF);
+        disabledBg.setStroke(strokePx, 0x88FF6D00);
+
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[]{-android.R.attr.state_enabled}, disabledBg);
+        background.addState(new int[]{}, enabledBg);
 
         Button btn = new Button(context);
         btn.setText(label);
