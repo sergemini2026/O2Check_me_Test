@@ -52,6 +52,13 @@ public class HrvForegroundService extends Service {
     // Список значений LF/HF, рассчитанных по микросрезам текущей тренировочной фазы (очищается только после завершения PSTI или при сбросе сессии)
     private final List<Double> trainingMicroSliceLfHfList = Collections.synchronizedList(new ArrayList<>());
 
+    // Независимые (неперекрывающиеся) окна по 150 RR для честного расчёта PSTI по средним значениям
+    private static final int CLEAN_PSTI_WINDOW_SIZE = 150;
+    private final List<Integer> cleanTrainingRrBuffer = Collections.synchronizedList(new ArrayList<>());
+    private final List<Integer> cleanTestRrBuffer = Collections.synchronizedList(new ArrayList<>());
+    private final List<Double> cleanTrainingLfHfList = Collections.synchronizedList(new ArrayList<>());
+    private final List<Double> cleanTestLfHfList = Collections.synchronizedList(new ArrayList<>());
+
     // Время начала текущего макро-дампа (инициализируется моментом старта сессии)
     private long currentDumpStartTime = 0L;
 
@@ -66,6 +73,7 @@ public class HrvForegroundService extends Service {
     private final List<Integer> rsaCycleBuffer = Collections.synchronizedList(new ArrayList<>());
     private int rsaCycleAccumulatedMs = 0;
     private static final int TARGET_CYCLE_MS = 10000;
+    private volatile float latestCyclePhase = 0.0f;
 
     // --- МАКРО-СЛОЙ И СЧЕТЧИКИ ИНДЕКСОВ ---
     private static final int TARGET_MACRO_RR_COUNT = 300;
@@ -403,6 +411,10 @@ public class HrvForegroundService extends Service {
         synchronized (trainingDataPoints) { trainingDataPoints.clear(); }
         synchronized (testDataPoints) { testDataPoints.clear(); }
         synchronized (trainingMicroSliceLfHfList) { trainingMicroSliceLfHfList.clear(); }
+        synchronized (cleanTrainingRrBuffer) { cleanTrainingRrBuffer.clear(); }
+        synchronized (cleanTestRrBuffer) { cleanTestRrBuffer.clear(); }
+        synchronized (cleanTrainingLfHfList) { cleanTrainingLfHfList.clear(); }
+        synchronized (cleanTestLfHfList) { cleanTestLfHfList.clear(); }
         synchronized (slidingWindowList) { slidingWindowList.clear(); }
         synchronized (snapshotBuffer) { snapshotBuffer.clear(); }
         synchronized (rsaCycleBuffer) { rsaCycleBuffer.clear(); }
@@ -414,6 +426,7 @@ public class HrvForegroundService extends Service {
         currentBlockNumber = 0;
         isMayerTestMode = false;
         currentBreathRatio = "1/1";
+        latestCyclePhase = 0.0f;
 
         float effectiveFmHz = (currentSessionFmHz > 0f) ? currentSessionFmHz : DEFAULT_FM_HZ;
         long derivedPeriodMs = Math.round(1000.0f / effectiveFmHz);
@@ -457,6 +470,18 @@ public class HrvForegroundService extends Service {
         synchronized (trainingMicroSliceLfHfList) {
             trainingMicroSliceLfHfList.clear();
         }
+        synchronized (cleanTrainingRrBuffer) {
+            cleanTrainingRrBuffer.clear();
+        }
+        synchronized (cleanTestRrBuffer) {
+            cleanTestRrBuffer.clear();
+        }
+        synchronized (cleanTrainingLfHfList) {
+            cleanTrainingLfHfList.clear();
+        }
+        synchronized (cleanTestLfHfList) {
+            cleanTestLfHfList.clear();
+        }
         rsaCycleAccumulatedMs = 0;
 
         updateNotificationText("Мониторинг активен (запись остановлена)");
@@ -465,6 +490,12 @@ public class HrvForegroundService extends Service {
     public void startPostiRecording() {
         isPostiTraceActive = true;
         postiCompletionTriggered = false;
+        synchronized (cleanTestRrBuffer) {
+            cleanTestRrBuffer.clear();
+        }
+        synchronized (cleanTestLfHfList) {
+            cleanTestLfHfList.clear();
+        }
         stopAudioAndClock();
         updateNotificationText("Замер следовой когерентности (PSTI)...");
     }
@@ -472,12 +503,27 @@ public class HrvForegroundService extends Service {
     public void stopPostiRecording() {
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
+        synchronized (cleanTestRrBuffer) {
+            cleanTestRrBuffer.clear();
+        }
         updateNotificationText("Замер PSTI завершен");
     }
 
     public List<Double> getTrainingMicroSliceLfHfList() {
         synchronized (trainingMicroSliceLfHfList) {
             return new ArrayList<>(trainingMicroSliceLfHfList);
+        }
+    }
+
+    public List<Double> getCleanTrainingLfHfList() {
+        synchronized (cleanTrainingLfHfList) {
+            return new ArrayList<>(cleanTrainingLfHfList);
+        }
+    }
+
+    public List<Double> getCleanTestLfHfList() {
+        synchronized (cleanTestLfHfList) {
+            return new ArrayList<>(cleanTestLfHfList);
         }
     }
 
@@ -538,6 +584,9 @@ public class HrvForegroundService extends Service {
                 }
             }
 
+            // 1b. Независимые (неперекрывающиеся) окна по 150 RR для расчёта PSTI по средним
+            accumulateCleanPstiWindow(rrMs, isPostiTraceActive);
+
             // 2. Оценка дыхательного цикла (10 сек) - только во время тренировки
             if (!isPostiTraceActive) {
                 synchronized (rsaCycleBuffer) {
@@ -584,6 +633,40 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    private void accumulateCleanPstiWindow(int rrMs, boolean pstiPhase) {
+        List<Integer> targetBuffer = pstiPhase ? cleanTestRrBuffer : cleanTrainingRrBuffer;
+        List<Double> targetLfHfList = pstiPhase ? cleanTestLfHfList : cleanTrainingLfHfList;
+
+        synchronized (targetBuffer) {
+            targetBuffer.add(rrMs);
+            if (targetBuffer.size() >= CLEAN_PSTI_WINDOW_SIZE) {
+                List<Integer> cleanWindow = new ArrayList<>(targetBuffer);
+                targetBuffer.clear();
+
+                try {
+                    HrvCalculator.Metrics metrics = HrvCalculator.calculate(cleanWindow);
+                    if (metrics != null && metrics.isValid
+                            && !Double.isNaN(metrics.lfHfRatio)
+                            && !Double.isInfinite(metrics.lfHfRatio)
+                            && metrics.lfHfRatio > 0.0) {
+                        synchronized (targetLfHfList) {
+                            targetLfHfList.add(metrics.lfHfRatio);
+                        }
+                        if (DEBUG) {
+                            Log.d(TAG, String.format(Locale.US,
+                                    "[PSTI_CLEAN_150] Завершено чистое окно 150 RR (%s, всего окон: %d) | LF/HF: %.4f",
+                                    pstiPhase ? "TEST" : "TRAIN",
+                                    targetLfHfList.size(),
+                                    metrics.lfHfRatio));
+                        }
+                    }
+                } catch (Exception e) {
+                    e.printStackTrace();
+                }
+            }
+        }
+    }
+
     private int calculateAverageHr(List<Integer> hrList) {
         if (hrList == null || hrList.isEmpty()) return 0;
         int sum = 0;
@@ -618,7 +701,7 @@ public class HrvForegroundService extends Service {
                 boolean snapshotTestMode = isMayerTestMode;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(wasPstiPhase, snapshotTestMode);
 
-                float macroPhase = MayerWaveAnalyzer.calculateInitialPhase(dumpData, currentModulationPeriodMs);
+                float macroPhase = latestCyclePhase;
                 float currentModulationSec = currentModulationPeriodMs / 1000.0f;
                 float snapshotFmHz = currentSessionFmHz;
 
@@ -674,7 +757,7 @@ public class HrvForegroundService extends Service {
                 }
 
                 if (DEBUG) {
-                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Тест Майера: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза Майера: %.2f | FM: %.4f Hz | Ratio: %s",
+                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Тест Майера: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза Майера (цикл): %.2f | FM: %.4f Hz | Ratio: %s",
                             dumpCounter, wasPstiPhase, snapshotTestMode, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotFmHz, snapshotBreathRatio));
                 }
 
@@ -694,10 +777,19 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
-                // Очищаем список микросрезов тренировочной фазы при старте нового тренировочного цикла после PSTI
+                // Очищаем выборки микросрезов и чистых 150-RR окон при старте нового тренировочного цикла после PSTI
                 if (wasPstiPhase) {
                     synchronized (trainingMicroSliceLfHfList) {
                         trainingMicroSliceLfHfList.clear();
+                    }
+                    synchronized (cleanTrainingRrBuffer) {
+                        cleanTrainingRrBuffer.clear();
+                    }
+                    synchronized (cleanTrainingLfHfList) {
+                        cleanTrainingLfHfList.clear();
+                    }
+                    synchronized (cleanTestLfHfList) {
+                        cleanTestLfHfList.clear();
                     }
                 }
 
@@ -763,6 +855,7 @@ public class HrvForegroundService extends Service {
         if (cycleRrList == null || cycleRrList.size() < 5) return;
         try {
             float measuredPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, currentModulationPeriodMs);
+            latestCyclePhase = measuredPhase;
             if (callback != null) {
                 callback.onPhaseCorrectionCalculated(measuredPhase);
             }
@@ -785,7 +878,7 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
-                float phim = MayerWaveAnalyzer.calculateInitialPhase(windowData, currentModulationPeriodMs);
+                float phim = latestCyclePhase;
                 float snapshotFmHz = currentSessionFmHz;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(isPostiTraceActive, isMayerTestMode);
 
@@ -809,7 +902,6 @@ public class HrvForegroundService extends Service {
 
                 if (callback != null) {
                     callback.onMicroSliceCalculated(sliceCounter, dumpCounter, isPostiTraceActive, metrics);
-                    callback.onMicroSlicePhaseCalculated(sliceCounter, dumpCounter, isPostiTraceActive, phim);
                 }
             }
         } catch (Exception e) {
