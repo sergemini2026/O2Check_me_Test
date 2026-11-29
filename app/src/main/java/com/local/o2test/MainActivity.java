@@ -358,24 +358,19 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
-     * Вычисление медианы списка значений LF/HF микросрезов тренировочной фазы до теста PSTI.
+     * Вычисление среднего арифметического по валидным положительным значениям LF/HF из чистых 150-RR окон.
      */
-    private double calculateMedianLfHf(List<Double> samples) {
+    private double calculateMeanLfHf(List<Double> samples) {
         if (samples == null || samples.isEmpty()) return 0.0;
-        List<Double> valid = new ArrayList<>();
+        double sum = 0.0;
+        int count = 0;
         for (Double val : samples) {
             if (val != null && !Double.isNaN(val) && !Double.isInfinite(val) && val > 0.0) {
-                valid.add(val);
+                sum += val;
+                count++;
             }
         }
-        if (valid.isEmpty()) return 0.0;
-        Collections.sort(valid);
-        int size = valid.size();
-        int mid = size / 2;
-        if (size % 2 == 1) {
-            return valid.get(mid);
-        }
-        return (valid.get(mid - 1) + valid.get(mid)) / 2.0;
+        return (count > 0) ? (sum / count) : 0.0;
     }
 
     /**
@@ -629,13 +624,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
 
             @Override
-            public void onMicroSlicePhaseCalculated(int sliceIndex, int dumpIndex, boolean isPstiPhase, float phim) {
-                runOnUiThread(() -> updatePhimIndexDisplay(phim));
-            }
-
-            @Override
             public void onPhaseCorrectionCalculated(float correctionDelta) {
                 runOnUiThread(() -> {
+                    updatePhimIndexDisplay(correctionDelta);
                     if (isBound && hrvService != null && isRecording) {
                         hrvService.adjustServicePhase(correctionDelta);
                     }
@@ -691,7 +682,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                 String blockInfo = isPostiPhase ? "Тест PSTI" : String.format(Locale.US, "Блок %d/%d", rawContextBlock, totalBlocks);
 
-                // Синхронизируем фазовое значение из контекста сервиса
+                // Синхронизируем фазовое значение (из цикла ~10 с) из контекста сервиса
                 if (context != null) {
                     float macroPhase = context.getMacroPhase();
                     runOnUiThread(() -> updatePhimIndexDisplay(macroPhase));
@@ -719,36 +710,36 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 if (isPostiPhase) {
                     onLog(String.format(Locale.US, "[Дамп (Тест PSTI #%d) завершен]", currentDumpIndex));
 
-                    // Вычисление индекса PSTI по логарифмическому сравнению LF/HF теста с медианой LF/HF микросрезов тренировки до теста
-                    if (hrv != null) {
-                        List<Double> trainingMicroSamples = (isBound && hrvService != null)
-                                ? hrvService.getTrainingMicroSliceLfHfList()
-                                : new ArrayList<>();
-                        double medianTrainingLfHf = calculateMedianLfHf(trainingMicroSamples);
-                        double testLfHf = hrv.lfHfRatio;
+                    // Вычисление индекса PSTI по отношению средней LF/HF чистых 150-RR окон до теста к средней LF/HF чистых 150-RR окон теста (потолок 100%)
+                    List<Double> cleanTrainingSamples = (isBound && hrvService != null)
+                            ? hrvService.getCleanTrainingLfHfList()
+                            : new ArrayList<>();
+                    List<Double> cleanTestSamples = (isBound && hrvService != null)
+                            ? hrvService.getCleanTestLfHfList()
+                            : new ArrayList<>();
 
-                        if (medianTrainingLfHf <= 0.0 || Double.isNaN(testLfHf) || Double.isInfinite(testLfHf) || testLfHf <= 0.0) {
-                            onLog(String.format(Locale.US,
-                                    "[PSTI АРТЕФАКТ/ПРОПУСК] Дамп #%d пропущен: некорректные данные (медиана LF/HF до теста=%.4f, LF/HF теста=%.4f)",
-                                    currentDumpIndex, medianTrainingLfHf, testLfHf));
-                        } else if (testLfHf > medianTrainingLfHf) {
-                            onLog(String.format(Locale.US,
-                                    "[PSTI АРТЕФАКТ] Замер дампа #%d отбракован: LF/HF теста (%.4f) выше медианы тренировки до теста (%.4f)",
-                                    currentDumpIndex, testLfHf, medianTrainingLfHf));
-                        } else {
-                            double lfHfRatio = testLfHf / medianTrainingLfHf;
-                            double logDelta = Math.log(lfHfRatio);
-                            // Логарифмическое сравнение сглаживает эффект низкой базы; потолок 100% не накладывается
-                            double dumpPstiScore = 100.0 * Math.exp(logDelta);
+                    double meanTrainingLfHf = calculateMeanLfHf(cleanTrainingSamples);
+                    double meanTestLfHf = calculateMeanLfHf(cleanTestSamples);
 
-                            lastPstiLfHfRatio = lfHfRatio;
-                            pstiDumpScoresList.add(dumpPstiScore);
-                            lastPstiScore = getAveragePstiScore();
+                    if (cleanTrainingSamples.isEmpty() || cleanTestSamples.isEmpty()
+                            || meanTrainingLfHf <= 0.0 || Double.isNaN(meanTrainingLfHf) || Double.isInfinite(meanTrainingLfHf)
+                            || meanTestLfHf <= 0.0 || Double.isNaN(meanTestLfHf) || Double.isInfinite(meanTestLfHf)) {
+                        onLog(String.format(Locale.US,
+                                "[PSTI ПРОПУСК] Дамп #%d пропущен: недостаточно полных чистых окон 150 RR (до теста: %d окон, среднее=%.4f; тест: %d окон, среднее=%.4f)",
+                                currentDumpIndex, cleanTrainingSamples.size(), meanTrainingLfHf, cleanTestSamples.size(), meanTestLfHf));
+                    } else {
+                        double lfHfRatio = meanTrainingLfHf / meanTestLfHf;
+                        double dumpPstiScore = Math.min(100.0, 100.0 * lfHfRatio);
 
-                            onLog(String.format(Locale.US,
-                                    "[PSTI РЕЗУЛЬТАТ] Дамп #%d: %.1f%% (среднее по тесту: %.1f%%, LF/HF ratio: %.2f, logDelta: %.3f, медиана до теста: %.2f)",
-                                    currentDumpIndex, dumpPstiScore, lastPstiScore, lastPstiLfHfRatio, logDelta, medianTrainingLfHf));
-                        }
+                        lastPstiLfHfRatio = lfHfRatio;
+                        pstiDumpScoresList.add(dumpPstiScore);
+                        lastPstiScore = getAveragePstiScore();
+
+                        onLog(String.format(Locale.US,
+                                "[PSTI РЕЗУЛЬТАТ] Дамп #%d: %.1f%% (среднее по тесту: %.1f%%, отношение средних до/тест: %.4f, ср. до теста [150 RR x%d]: %.4f, ср. тест [150 RR x%d]: %.4f)",
+                                currentDumpIndex, dumpPstiScore, lastPstiScore, lfHfRatio,
+                                cleanTrainingSamples.size(), meanTrainingLfHf,
+                                cleanTestSamples.size(), meanTestLfHf));
                     }
 
                     // После завершения PSTI дампа в сервисе: возобновляем сбор пульса
