@@ -133,6 +133,7 @@ public class HrvForegroundService extends Service {
         void onO2DataReceived(int spo2, int hr);
         void onConnectionStatusChanged(String deviceType, boolean isConnected);
         default void onPhaseCorrectionCalculated(float correctionDelta) {}
+        default void onCyclePhaseDiagnostic(int rrCount, int totalMs, long periodMs, String breathRatio, float measuredPhase) {}
         default void onMacroDumpCompleted(int avgHr, HrvCalculator.Metrics hrv, int rrCount, QuantumContext context) {}
         default void onFirstDumpBaselineReady(float periodSec, List<Integer> validRrIntervals) {}
         default void onMayerTestModeAutoReset() {}
@@ -267,10 +268,6 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Шаг Б.5: установка соотношения фаз дыхательного цикла ("1/1" или "1/2").
-     * Во время теста частоты Майера или PSTI режим остаётся в "1/1" по умолчанию.
-     */
     public synchronized void setBreathRatio(String ratio) {
         String normalized = ("1/2".equals(ratio != null ? ratio.trim() : "")) ? "1/2" : "1/1";
         if (isMayerTestMode && !"1/1".equals(normalized)) {
@@ -289,10 +286,6 @@ public class HrvForegroundService extends Service {
         return currentBreathRatio;
     }
 
-    /**
-     * Шаг Б.5: при входе в тест частоты Майера принудительно переводим дыхательный цикл в "1/1".
-     * При завершении теста режим остаётся "1/1" по умолчанию (без восстановления прежнего выбора).
-     */
     public void setMayerTestMode(boolean active) {
         this.isMayerTestMode = active;
         if (active) {
@@ -309,10 +302,6 @@ public class HrvForegroundService extends Service {
         return isMayerTestMode;
     }
 
-    /**
-     * Установка/обновление действующего в сессии значения частоты Майера (FM, Гц)
-     * (профиль / вычисленное значение в сессии; ручная смена периода не вызывает этот метод).
-     */
     public void setSessionFmHz(float fmHz) {
         this.currentSessionFmHz = (fmHz > 0f) ? fmHz : DEFAULT_FM_HZ;
         if (DEBUG) {
@@ -595,10 +584,11 @@ public class HrvForegroundService extends Service {
 
                     if (rsaCycleAccumulatedMs >= TARGET_CYCLE_MS) {
                         List<Integer> cycleCopy = new ArrayList<>(rsaCycleBuffer);
+                        int cycleMsCopy = rsaCycleAccumulatedMs;
                         rsaCycleBuffer.clear();
                         rsaCycleAccumulatedMs = 0;
 
-                        evaluateCyclePhaseCorrection(cycleCopy);
+                        evaluateCyclePhaseCorrection(cycleCopy, cycleMsCopy);
                     }
                 }
             }
@@ -770,7 +760,6 @@ public class HrvForegroundService extends Service {
                     callback.onMacroDumpCompleted(avgHr, metrics, TARGET_MACRO_RR_COUNT, quantum);
 
                     if (snapshotTestMode) {
-                        // Шаг 4.2: безопасный расчёт частоты FM в Гц с защитой от некорректного периода
                         float calculatedFm = (currentModulationPeriodMs > 0L) ? (1000.0f / currentModulationPeriodMs) : DEFAULT_FM_HZ;
                         currentSessionFmHz = calculatedFm;
                         callback.onMayerTestCompleted(calculatedFm);
@@ -806,7 +795,6 @@ public class HrvForegroundService extends Service {
                     if (serviceAudioEngine != null) {
                         serviceAudioEngine.setBreathRatio("1/1");
                     }
-                    // Шаг 4.1: диагностический лог автосброса режима теста Майера по границе макро-дампа
                     if (DEBUG) {
                         Log.d(TAG, String.format(Locale.US, "[MAYER_TEST] Автосброс режима теста Майера после макро-дампа #%d", dumpCounter - 1));
                     }
@@ -820,10 +808,6 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Нарезка и маршрутизация секундных точек DataPoint по временным рамкам макро-дампа.
-     * Отсекает лишние хвосты на стыках и распределяет данные в целевые списки.
-     */
     private void sliceAndRouteDataPoints(long startTime, long endTime, boolean isPsti) {
         synchronized (rawSessionDataPoints) {
             List<DataPoint> sliceList = new ArrayList<>();
@@ -850,12 +834,25 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    private void evaluateCyclePhaseCorrection(List<Integer> cycleRrList) {
-        if (isMayerTestMode) return;
+    private void evaluateCyclePhaseCorrection(List<Integer> cycleRrList, int totalMs) {
         if (cycleRrList == null || cycleRrList.size() < 5) return;
+        int rrCount = cycleRrList.size();
+        long periodSnapshot = currentModulationPeriodMs;
+        String ratioSnapshot = currentBreathRatio;
+
+        if (isMayerTestMode) {
+            if (DEBUG && callback != null) {
+                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, latestCyclePhase);
+            }
+            return;
+        }
+
         try {
-            float measuredPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, currentModulationPeriodMs);
+            float measuredPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, periodSnapshot);
             latestCyclePhase = measuredPhase;
+            if (DEBUG && callback != null) {
+                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, measuredPhase);
+            }
             if (callback != null) {
                 callback.onPhaseCorrectionCalculated(measuredPhase);
             }
