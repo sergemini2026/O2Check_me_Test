@@ -73,6 +73,10 @@ public class HrvForegroundService extends Service {
     private final List<Integer> rsaCycleBuffer = Collections.synchronizedList(new ArrayList<>());
     private int rsaCycleAccumulatedMs = 0;
     private static final int TARGET_CYCLE_MS = 10000;
+    private static final int TARGET_CYCLE_CHUNKS = 5;
+    private final List<Integer> rsaFiveCycleBuffer = Collections.synchronizedList(new ArrayList<>());
+    private int rsaFiveCycleAccumulatedMs = 0;
+    private int rsaCycleChunkCount = 0;
     private volatile float latestCyclePhase = 0.0f;
 
     // --- МАКРО-СЛОЙ И СЧЕТЧИКИ ИНДЕКСОВ ---
@@ -133,7 +137,7 @@ public class HrvForegroundService extends Service {
         void onO2DataReceived(int spo2, int hr);
         void onConnectionStatusChanged(String deviceType, boolean isConnected);
         default void onPhaseCorrectionCalculated(float correctionDelta) {}
-        default void onCyclePhaseDiagnostic(int rrCount, int totalMs, long periodMs, String breathRatio, float measuredPhase) {}
+        default void onCyclePhaseDiagnostic(int rrCount, int totalMs, long periodMs, String breathRatio, float startPhase, float shiftedPhase) {}
         default void onMacroDumpCompleted(int avgHr, HrvCalculator.Metrics hrv, int rrCount, QuantumContext context) {}
         default void onFirstDumpBaselineReady(float periodSec, List<Integer> validRrIntervals) {}
         default void onMayerTestModeAutoReset() {}
@@ -268,6 +272,10 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    /**
+     * Шаг Б.5: установка соотношения фаз дыхательного цикла ("1/1" или "1/2").
+     * Во время теста частоты Майера или PSTI режим остаётся в "1/1" по умолчанию.
+     */
     public synchronized void setBreathRatio(String ratio) {
         String normalized = ("1/2".equals(ratio != null ? ratio.trim() : "")) ? "1/2" : "1/1";
         if (isMayerTestMode && !"1/1".equals(normalized)) {
@@ -286,6 +294,10 @@ public class HrvForegroundService extends Service {
         return currentBreathRatio;
     }
 
+    /**
+     * Шаг Б.5: при входе в тест частоты Майера принудительно переводим дыхательный цикл в "1/1".
+     * При завершении теста режим остаётся "1/1" по умолчанию (без восстановления прежнего выбора).
+     */
     public void setMayerTestMode(boolean active) {
         this.isMayerTestMode = active;
         if (active) {
@@ -302,6 +314,10 @@ public class HrvForegroundService extends Service {
         return isMayerTestMode;
     }
 
+    /**
+     * Установка/обновление действующего в сессии значения частоты Майера (FM, Гц)
+     * (профиль / вычисленное значение в сессии; ручная смена периода не вызывает этот метод).
+     */
     public void setSessionFmHz(float fmHz) {
         this.currentSessionFmHz = (fmHz > 0f) ? fmHz : DEFAULT_FM_HZ;
         if (DEBUG) {
@@ -394,6 +410,37 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    /**
+     * Переводит фазу, вычисленную от начала буфера (t = 0 внутри rrList), к моменту конца буфера (t = totalMs).
+     */
+    public static float shiftPhaseToWindowEnd(float startPhase, long totalWindowMs, long periodMs) {
+        float normStart = startPhase % 1.0f;
+        if (normStart < 0f) {
+            normStart += 1.0f;
+        }
+        if (totalWindowMs <= 0L || periodMs <= 0L) {
+            return normStart;
+        }
+        double deltaCycles = (double) totalWindowMs / (double) periodMs;
+        float shifted = (float) (((double) normStart + deltaCycles) % 1.0);
+        if (shifted < 0f) {
+            shifted += 1.0f;
+        }
+        return shifted % 1.0f;
+    }
+
+    private void resetPhaseCycleBuffers() {
+        synchronized (rsaCycleBuffer) {
+            rsaCycleBuffer.clear();
+            rsaCycleAccumulatedMs = 0;
+        }
+        synchronized (rsaFiveCycleBuffer) {
+            rsaFiveCycleBuffer.clear();
+            rsaFiveCycleAccumulatedMs = 0;
+            rsaCycleChunkCount = 0;
+        }
+    }
+
     public void startSessionRecording() {
         sessionManager.resetSession();
         synchronized (rawSessionDataPoints) { rawSessionDataPoints.clear(); }
@@ -406,7 +453,7 @@ public class HrvForegroundService extends Service {
         synchronized (cleanTestLfHfList) { cleanTestLfHfList.clear(); }
         synchronized (slidingWindowList) { slidingWindowList.clear(); }
         synchronized (snapshotBuffer) { snapshotBuffer.clear(); }
-        synchronized (rsaCycleBuffer) { rsaCycleBuffer.clear(); }
+        resetPhaseCycleBuffers();
         synchronized (macroRrBuffer) { macroRrBuffer.clear(); }
         synchronized (macroHrWindow) { macroHrWindow.clear(); }
 
@@ -426,7 +473,6 @@ public class HrvForegroundService extends Service {
 
         currentDumpStartTime = System.currentTimeMillis();
 
-        rsaCycleAccumulatedMs = 0;
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
         counterSinceLastProcess = 0;
@@ -447,9 +493,7 @@ public class HrvForegroundService extends Service {
                 processAndSaveWindow(new ArrayList<>(slidingWindowList));
             }
         }
-        synchronized (rsaCycleBuffer) {
-            rsaCycleBuffer.clear();
-        }
+        resetPhaseCycleBuffers();
         synchronized (macroRrBuffer) {
             macroRrBuffer.clear();
         }
@@ -471,7 +515,6 @@ public class HrvForegroundService extends Service {
         synchronized (cleanTestLfHfList) {
             cleanTestLfHfList.clear();
         }
-        rsaCycleAccumulatedMs = 0;
 
         updateNotificationText("Мониторинг активен (запись остановлена)");
     }
@@ -479,6 +522,7 @@ public class HrvForegroundService extends Service {
     public void startPostiRecording() {
         isPostiTraceActive = true;
         postiCompletionTriggered = false;
+        resetPhaseCycleBuffers();
         synchronized (cleanTestRrBuffer) {
             cleanTestRrBuffer.clear();
         }
@@ -492,6 +536,7 @@ public class HrvForegroundService extends Service {
     public void stopPostiRecording() {
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
+        resetPhaseCycleBuffers();
         synchronized (cleanTestRrBuffer) {
             cleanTestRrBuffer.clear();
         }
@@ -576,20 +621,39 @@ public class HrvForegroundService extends Service {
             // 1b. Независимые (неперекрывающиеся) окна по 150 RR для расчёта PSTI по средним
             accumulateCleanPstiWindow(rrMs, isPostiTraceActive);
 
-            // 2. Оценка дыхательного цикла (10 сек) - только во время тренировки
+            // 2. Оценка фазы волны Майера по 5 циклам из 10-секундного буфера (~50 RR) - только во время тренировки
             if (!isPostiTraceActive) {
+                List<Integer> fiveCycleCopy = null;
+                int fiveCycleMsCopy = 0;
+
                 synchronized (rsaCycleBuffer) {
                     rsaCycleBuffer.add(rrMs);
                     rsaCycleAccumulatedMs += rrMs;
 
                     if (rsaCycleAccumulatedMs >= TARGET_CYCLE_MS) {
-                        List<Integer> cycleCopy = new ArrayList<>(rsaCycleBuffer);
-                        int cycleMsCopy = rsaCycleAccumulatedMs;
+                        List<Integer> chunkCopy = new ArrayList<>(rsaCycleBuffer);
+                        int chunkMsCopy = rsaCycleAccumulatedMs;
                         rsaCycleBuffer.clear();
                         rsaCycleAccumulatedMs = 0;
 
-                        evaluateCyclePhaseCorrection(cycleCopy, cycleMsCopy);
+                        synchronized (rsaFiveCycleBuffer) {
+                            rsaFiveCycleBuffer.addAll(chunkCopy);
+                            rsaFiveCycleAccumulatedMs += chunkMsCopy;
+                            rsaCycleChunkCount++;
+
+                            if (rsaCycleChunkCount >= TARGET_CYCLE_CHUNKS) {
+                                fiveCycleCopy = new ArrayList<>(rsaFiveCycleBuffer);
+                                fiveCycleMsCopy = rsaFiveCycleAccumulatedMs;
+                                rsaFiveCycleBuffer.clear();
+                                rsaFiveCycleAccumulatedMs = 0;
+                                rsaCycleChunkCount = 0;
+                            }
+                        }
                     }
+                }
+
+                if (fiveCycleCopy != null) {
+                    evaluateCyclePhaseCorrection(fiveCycleCopy, fiveCycleMsCopy);
                 }
             }
 
@@ -808,6 +872,10 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    /**
+     * Нарезка и маршрутизация секундных точек DataPoint по временным рамкам макро-дампа.
+     * Отсекает лишние хвосты на стыках и распределяет данные в целевые списки.
+     */
     private void sliceAndRouteDataPoints(long startTime, long endTime, boolean isPsti) {
         synchronized (rawSessionDataPoints) {
             List<DataPoint> sliceList = new ArrayList<>();
@@ -842,19 +910,20 @@ public class HrvForegroundService extends Service {
 
         if (isMayerTestMode) {
             if (DEBUG && callback != null) {
-                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, latestCyclePhase);
+                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, latestCyclePhase, latestCyclePhase);
             }
             return;
         }
 
         try {
-            float measuredPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, periodSnapshot);
-            latestCyclePhase = measuredPhase;
+            float startPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, periodSnapshot);
+            float shiftedPhase = shiftPhaseToWindowEnd(startPhase, totalMs, periodSnapshot);
+            latestCyclePhase = shiftedPhase;
             if (DEBUG && callback != null) {
-                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, measuredPhase);
+                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, startPhase, shiftedPhase);
             }
             if (callback != null) {
-                callback.onPhaseCorrectionCalculated(measuredPhase);
+                callback.onPhaseCorrectionCalculated(shiftedPhase);
             }
         } catch (Exception e) {
             e.printStackTrace();
