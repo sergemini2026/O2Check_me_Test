@@ -357,6 +357,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     }
 
+    /**
+     * Вычисление среднего арифметического по валидным положительным значениям LF/HF из чистых 150-RR окон.
+     */
     private double calculateMeanLfHf(List<Double> samples) {
         if (samples == null || samples.isEmpty()) return 0.0;
         double sum = 0.0;
@@ -370,6 +373,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         return (count > 0) ? (sum / count) : 0.0;
     }
 
+    /**
+     * Вычисление среднего значения PSTI по всем валидным дампам фазы теста PSTI.
+     */
     private double getAveragePstiScore() {
         if (pstiDumpScoresList.isEmpty()) return 0.0;
         double sum = 0.0;
@@ -379,6 +385,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         return sum / pstiDumpScoresList.size();
     }
 
+    /**
+     * Единое правило доступности регулятора периода на циферблате пейсера:
+     * разблокирован ТОЛЬКО во время активной записи сессии, вне фазы PSTI, начиная со 2-го дампа.
+     * Во всех остальных случаях (до старта, после остановки, на 1-м дампе, в фазе PSTI) — заблокирован.
+     */
     private boolean isPacerPeriodRegulatorUnlocked() {
         if (!isRecording) return false;
         boolean isPostiActive = isBound && hrvService != null && hrvService.isPostiTraceActive();
@@ -387,11 +398,22 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         return dumpIndex >= 2;
     }
 
+    /**
+     * Управление активностью регулятора периода на циферблате пейсера.
+     * Прозрачность всего виджета не изменяется, чтобы центральный пейсер оставался хорошо виден.
+     */
     private void updatePacerPeriodRegulatorState() {
         if (ui == null || ui.pacerView == null) return;
         ui.pacerView.setEnabled(isPacerPeriodRegulatorUnlocked());
     }
 
+    /**
+     * Управление доступностью и полярной деактивацией кнопок «1/1» и «1/2»:
+     * активны только при активной модуляции (isRecording && isCalibrationCompleted)
+     * на тренировочных фазах вне теста частоты Майера и вне фазы «Тест PSTI».
+     * Во время работы режима модуляции кнопка текущего выбранного режима деактивирована,
+     * а кнопка альтернативного режима активирована.
+     */
     private void updatePresetButtonsState() {
         if (ui == null) return;
 
@@ -438,6 +460,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         applyBreathRatioSelection("1/2", true);
     }
 
+    /**
+     * Доступность кнопки «Тест»:
+     * - недоступна на 1-м дампе (dumpIndex < 2)
+     * - недоступна на последних 250 интервалах любого из последующих дампов тренировочной фазы (currentDumpRrCount > 50, а также при 0 RR на стыке)
+     * - всегда недоступна в фазе «Тест PSTI»
+     */
     private void updateMayerTestButtonAvailability() {
         if (mayerTestManager == null) return;
 
@@ -500,6 +528,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         PasswordAuthManager.checkMasterPasswordOnStart(this, getSharedPreferences(PREF_NAME, MODE_PRIVATE), authCallback);
     }
 
+    /**
+     * Перехват изменения конфигурации без перезапуска Activity (сохраняет BLE-соединение и фоновую сессию).
+     */
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
@@ -532,6 +563,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             updateMayerTestButtonAvailability();
             updatePresetButtonsState();
             if (wasActive) {
+                // Если тест был активен, восстанавливаем визуальное состояние кнопки
                 ui.btnTest.setBackgroundResource(R.drawable.bg_test_button_pink_gradient);
             }
 
@@ -554,6 +586,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     }
 
+    /**
+     * Единый метод-помощник для инициализации callback-интерфейса сервиса
+     */
     private HrvForegroundService.ServiceCallback createServiceCallback() {
         return new HrvForegroundService.ServiceCallback() {
             @Override
@@ -589,12 +624,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
 
             @Override
-            public void onCyclePhaseDiagnostic(int rrCount, int totalMs, long periodMs, String breathRatio, float measuredPhase) {
-                if (!DEBUG) return;
-                String msg = String.format(Locale.US,
-                        "[ДИАГН PhM ЦИКЛ] RR=%d, dt=%d мс, T=%.1f с, ratio=%s -> PhM=%.4f",
-                        rrCount, totalMs, periodMs / 1000.0f, breathRatio, measuredPhase);
-                onLog(msg);
+            public void onCyclePhaseDiagnostic(int rrCount, int totalMs, long periodMs, String breathRatio, float startPhase, float shiftedPhase) {
+                if (DEBUG) {
+                    double periodSec = periodMs / 1000.0;
+                    double dtSec = totalMs / 1000.0;
+                    onLog(String.format(Locale.US,
+                            "[ДИАГН PhM ЦИКЛ x5] RR=%d, dt=%.1f с, T=%.1f с, ratio=%s -> start=%.4f, end=%.4f",
+                            rrCount, dtSec, periodSec, breathRatio, startPhase, shiftedPhase));
+                }
             }
 
             @Override
@@ -610,6 +647,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             @Override
             public void onMayerTestModeAutoReset() {
                 runOnUiThread(() -> {
+                    // Шаг 2.3: сначала штатно сбрасываем режим менеджера теста (фиксируя частичную историю при наличии), затем обновляем кнопку
                     if (mayerTestManager != null && mayerTestManager.isMayerTestModeActive()) {
                         mayerTestManager.resetTestMode();
                     }
@@ -655,11 +693,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                 String blockInfo = isPostiPhase ? "Тест PSTI" : String.format(Locale.US, "Блок %d/%d", rawContextBlock, totalBlocks);
 
+                // Синхронизируем фазовое значение (из цикла ~50 с) из контекста сервиса
                 if (context != null) {
                     float macroPhase = context.getMacroPhase();
                     runOnUiThread(() -> updatePhimIndexDisplay(macroPhase));
                 }
 
+                // Финальное значение LF/HF завершённого макро-дампа из сервиса
                 double dumpLfHf = (hrv != null) ? hrv.lfHfRatio : 0.0;
                 String dumpLfHfStr = (hrv != null) ? String.format(Locale.US, "%.2f", dumpLfHf) : "--";
                 if (hrv != null) {
@@ -681,6 +721,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 if (isPostiPhase) {
                     onLog(String.format(Locale.US, "[Дамп (Тест PSTI #%d) завершен]", currentDumpIndex));
 
+                    // Вычисление индекса PSTI по отношению средней LF/HF чистых 150-RR окон до теста к средней LF/HF чистых 150-RR окон теста (потолок 100%)
                     List<Double> cleanTrainingSamples = (isBound && hrvService != null)
                             ? hrvService.getCleanTrainingLfHfList()
                             : new ArrayList<>();
@@ -712,9 +753,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                 cleanTestSamples.size(), meanTestLfHf));
                     }
 
+                    // После завершения PSTI дампа в сервисе: возобновляем сбор пульса
                     if (polarManager != null) {
                         polarManager.startCollection();
                     }
+                    // При возврате из PSTI к тренировочному циклу следующий собираемый блок — №1
                     currentBlockNumber = 1;
                     onLog("[Мониторинг] Возврат к тренировочному циклу...");
                     runOnUiThread(() -> {
@@ -730,6 +773,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         currentBlockNumber = 1;
                         startPostiTraceWindow();
                     } else {
+                        // После закрытия очередного тренировочного блока переводим счетчик на следующий блок (1..totalBlocks)
                         currentBlockNumber = Math.min(totalBlocks, Math.max(1, rawContextBlock + 1));
                         onLog("[Мониторинг] Продолжение сеанса дыхания...");
                     }
@@ -762,6 +806,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         };
     }
 
+    /**
+     * Привязка обработчиков нажатий и слушателей к элементам управления интерфейса
+     */
     private void rebindUiListeners() {
         if (ui == null) return;
 
@@ -891,9 +938,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     }
 
+    /**
+     * Восстановление визуального состояния интерфейса после перестройки UI на лету
+     */
     private void restoreUiState(String previousLogText) {
         if (ui == null) return;
 
+        // 1. Восстановление истории логов
         if (ui.tvLog != null && previousLogText != null && !previousLogText.isEmpty()) {
             ui.tvLog.setText(previousLogText);
             if (ui.logScrollView != null) {
@@ -901,13 +952,16 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
         }
 
+        // 2. Восстановление статуса авторизации и кнопок
         setInterfaceAuthorizedState(isProfileAuthorized);
 
+        // 3. Восстановление метрик ВСР, имени профиля, PhM, FM и IA из кэшей
         updateMetricsDisplay(cachedRmssd, cachedPnn50, cachedLfHf, cachedTp);
         updateAttractorIndexDisplay(cachedIa);
         updatePhimIndexDisplay(cachedPhim);
         updateMayerFrequencyIndexDisplay(cachedFm);
 
+        // 4. Восстановление графика из накопленного массива sessionData
         if (ui.chartView != null) {
             ui.chartView.clearData();
             synchronized (sessionData) {
@@ -917,6 +971,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
         }
 
+        // 5. Обновление заголовков и панели статуса
         int polarBatt = polarManager != null ? polarManager.getBatteryLevel() : currentPolarBattery;
         boolean isPolarActive = polarManager != null && polarManager.isConnected();
         int hrToDisplay = isPolarActive ? currentPolarHr : 0;
@@ -948,6 +1003,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                             currentWorkoutMode = trainingType + " " + modeName;
                             isTrainingSelected = true;
 
+                            // Прямое присвоение численного параметра из структуры без строковых зависимостей
                             trainingTargetX = targetX;
 
                             if (hrvService != null) {
@@ -1193,6 +1249,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 updateAttractorIndexDisplay("--");
                 updatePhimIndexDisplay("--");
 
+                // Шаг 6: Автоматическая инициализация сессии, статуса и пейсера по сохраненному в профиле FM
                 dbExecutor.execute(() -> {
                     try {
                         AppDatabase db = AppDatabase.getInstance(MainActivity.this);
@@ -1200,8 +1257,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         final float profileFm = (profile != null && profile.getFm() > 0f) ? profile.getFm() : DEFAULT_FM_HZ;
 
                         runOnUiThread(() -> {
+                            // Обновляем строку статуса (FM в скобках, Hz снаружи)
                             updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", profileFm));
 
+                            // Переводим менеджер модуляции и указатель пейсера на значение профиля
                             modulationManager.setModulationFrequencyHz(profileFm);
                             modulationManager.applyModulation(hrvService, isBound);
                             if (isBound && hrvService != null) {
@@ -1347,6 +1406,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             hrvService.setPresetPattern(trainingTargetX);
             hrvService.setBreathRatio("1/1");
 
+            // Шаг 2.2 и 2.3: передаем FM и период модуляции в сервис ДО startSessionRecording()
             if (modulationManager != null && modulationManager.getModulationFrequencyHz() > 0f) {
                 hrvService.setSessionFmHz(modulationManager.getModulationFrequencyHz());
             } else if (modulationManager != null) {
@@ -1419,6 +1479,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         stopAudioAndClockInService();
 
+        // Событийная деактивация кнопки «Тест» на время фазы PSTI
         if (mayerTestManager != null) {
             mayerTestManager.resetTestMode();
             mayerTestManager.setAvailable(false);
@@ -1661,10 +1722,20 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                 currentLfHfDisplayStr = String.format(Locale.US, "%.2f", baselineLfHf);
                                 onLog(String.format(Locale.US, "[Калибровка] Базовый Baseline LF/HF (по 100 интервалам): %.2f", baselineLfHf));
 
-                                final float initialPhase = MayerWaveAnalyzer.calculateInitialPhase(phaseBuffer, fixedModulationPeriodMs);
+                                long calibrationTotalMs = 0L;
+                                for (int rrVal : phaseBuffer) {
+                                    calibrationTotalMs += rrVal;
+                                }
+                                long activePeriodMs = (isBound && hrvService != null && hrvService.getModulationPeriodMs() > 0L)
+                                        ? hrvService.getModulationPeriodMs()
+                                        : fixedModulationPeriodMs;
+                                float startPhase = MayerWaveAnalyzer.calculateInitialPhase(phaseBuffer, activePeriodMs);
+                                final float initialPhase = HrvForegroundService.shiftPhaseToWindowEnd(startPhase, calibrationTotalMs, activePeriodMs);
 
                                 if (DEBUG) {
-                                    onLog(String.format(Locale.US, "[CALIBRATION] Калибровка завершена. Вычисленная фаза Майера: %.2f", initialPhase));
+                                    onLog(String.format(Locale.US,
+                                            "[CALIBRATION] Калибровка завершена (dt=%.1f с, T=%.1f с). Фаза Майера: start=%.2f -> end=%.2f",
+                                            calibrationTotalMs / 1000.0, activePeriodMs / 1000.0, startPhase, initialPhase));
                                 } else {
                                     onLog(String.format(Locale.US, "[Калибровка завершена] Вычисленная фаза Майера: %.2f", initialPhase));
                                 }
@@ -1676,8 +1747,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                                     updateMetricsDisplay("--", "--", currentLfHfDisplayStr, "--");
                                     updatePhimIndexDisplay(initialPhase);
-                                    updateMayerFrequencyIndexDisplay(fixedModulationPeriodMs);
+                                    updateMayerFrequencyIndexDisplay(activePeriodMs);
 
+                                    // Пересчитываем доступность элементов управления с учетом номера дампа и окна первых 50 RR
                                     updatePacerPeriodRegulatorState();
                                     updateMayerTestButtonAvailability();
                                     updatePresetButtonsState();
