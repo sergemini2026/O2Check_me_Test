@@ -394,8 +394,14 @@ public class HrvForegroundService extends Service {
             }
             return;
         }
+        // Сохраняем нормализованную фазу в latestCyclePhase для консистентности макро-дампа
+        float normalized = targetPhase % 1.0f;
+        if (normalized < 0f) {
+            normalized += 1.0f;
+        }
+        latestCyclePhase = normalized;
         if (serviceMasterClock != null) {
-            serviceMasterClock.adjustPhase(targetPhase);
+            serviceMasterClock.adjustPhase(normalized);
         }
     }
 
@@ -903,7 +909,8 @@ public class HrvForegroundService extends Service {
     }
 
     private void evaluateCyclePhaseCorrection(List<Integer> cycleRrList, int totalMs) {
-        if (cycleRrList == null || cycleRrList.size() < 5) return;
+        // Минимальный объем выборки для расчета фазы волн Майера — 30 RR
+        if (cycleRrList == null || cycleRrList.size() < 30) return;
         int rrCount = cycleRrList.size();
         long periodSnapshot = currentModulationPeriodMs;
         String ratioSnapshot = currentBreathRatio;
