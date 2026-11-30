@@ -6,6 +6,10 @@ import java.util.List;
 
 public class HrvCalculator {
 
+    private static final double MACHINE_RHYTHM_MAX_MXDM_MS = 50.0;
+    private static final double MACHINE_RHYTHM_MAX_ARTIFACT_PCT = 2.0;
+    private static final double MACHINE_RHYTHM_SI_CAP = 2500.0;
+
     public static class Metrics {
         public final double rmssd;
         public final double sdnn;
@@ -24,16 +28,16 @@ public class HrvCalculator {
         public final double artifactPct;
         public final boolean isValid;
 
-        public Metrics(double rmssd, double sdnn, double pnn50, double lfPower, 
-                       double hfPower, double totalPower, double lfHfRatio, 
+        public Metrics(double rmssd, double sdnn, double pnn50, double lfPower,
+                       double hfPower, double totalPower, double lfHfRatio,
                        double sd1, double sd2, double sd1sd2Ratio, double baevskySi,
                        int artifactsDetected, double artifactPct, boolean isValid) {
-            this(rmssd, sdnn, pnn50, lfPower, hfPower, totalPower, lfHfRatio, 
+            this(rmssd, sdnn, pnn50, lfPower, hfPower, totalPower, lfHfRatio,
                  sd1, sd2, sd1sd2Ratio, baevskySi, 0.0, 1.0, artifactsDetected, artifactPct, isValid);
         }
 
-        public Metrics(double rmssd, double sdnn, double pnn50, double lfPower, 
-                       double hfPower, double totalPower, double lfHfRatio, 
+        public Metrics(double rmssd, double sdnn, double pnn50, double lfPower,
+                       double hfPower, double totalPower, double lfHfRatio,
                        double sd1, double sd2, double sd1sd2Ratio, double baevskySi,
                        double sampleEntropy, double dfaAlpha1, int artifactsDetected, double artifactPct, boolean isValid) {
             this.rmssd = rmssd;
@@ -52,6 +56,20 @@ public class HrvCalculator {
             this.artifactsDetected = artifactsDetected;
             this.artifactPct = artifactPct;
             this.isValid = isValid;
+        }
+    }
+
+    private static class CleanRrResult {
+        final List<Double> cleanRr;
+        final int artifactsDetected;
+        final double artifactPct;
+        final boolean hasConsecutiveArtifacts;
+
+        CleanRrResult(List<Double> cleanRr, int artifactsDetected, double artifactPct, boolean hasConsecutiveArtifacts) {
+            this.cleanRr = cleanRr;
+            this.artifactsDetected = artifactsDetected;
+            this.artifactPct = artifactPct;
+            this.hasConsecutiveArtifacts = hasConsecutiveArtifacts;
         }
     }
 
@@ -74,7 +92,7 @@ public class HrvCalculator {
     public static double calculateAttractorIndexPercent(List<Integer> rawRrList) {
         Metrics m = calculateRawMetrics(rawRrList);
         if (!m.isValid) return 0.0;
-        
+
         double iaNormalized = (m.lfPower + m.hfPower > 0) ? (2.0 * m.lfPower / (m.lfPower + m.hfPower)) : 1.0;
         iaNormalized = Math.max(0.0, Math.min(2.0, iaNormalized));
 
@@ -167,7 +185,7 @@ public class HrvCalculator {
         double df = samplingFreq / fftSize;
         int startBin = (int) Math.round(0.09 / df);
         int endBin = (int) Math.round(0.11 / df);
-        
+
         if (startBin > 0 && endBin < avgPsd.length && startBin <= endBin) {
             double neighborAvg = (avgPsd[startBin - 1] + avgPsd[Math.min(avgPsd.length - 1, endBin + 1)]) / 2.0;
             for (int k = startBin; k <= endBin; k++) {
@@ -214,27 +232,48 @@ public class HrvCalculator {
         return new PstiResult(pstiScore, rmssdRatio, true);
     }
 
-    private static List<Double> cleanRrIntervals(List<Integer> rawRrList) {
+    private static CleanRrResult cleanRrIntervalsWithStats(List<Integer> rawRrList) {
         List<Double> cleanRr = new ArrayList<>();
         int consecutiveArtifacts = 0;
+        int droppedCount = 0;
+        boolean hasConsecutive = false;
+
         for (int i = 0; i < rawRrList.size(); i++) {
             double rr = rawRrList.get(i);
             if (rr < 300 || rr > 2000) {
+                consecutiveArtifacts++;
+                if (consecutiveArtifacts >= 3) {
+                    hasConsecutive = true;
+                }
+                droppedCount++;
                 continue;
             }
             if (!cleanRr.isEmpty()) {
                 double prev = cleanRr.get(cleanRr.size() - 1);
                 if (Math.abs(rr - prev) / prev > 0.25) {
                     consecutiveArtifacts++;
+                    if (consecutiveArtifacts >= 3) {
+                        hasConsecutive = true;
+                    }
                     if (consecutiveArtifacts < 3) {
+                        droppedCount++;
                         continue;
                     }
+                } else {
+                    consecutiveArtifacts = 0;
                 }
+            } else {
+                consecutiveArtifacts = 0;
             }
-            consecutiveArtifacts = 0;
             cleanRr.add(rr);
         }
-        return cleanRr;
+
+        double pct = rawRrList.isEmpty() ? 100.0 : ((double) droppedCount / rawRrList.size()) * 100.0;
+        return new CleanRrResult(cleanRr, droppedCount, pct, hasConsecutive);
+    }
+
+    private static List<Double> cleanRrIntervals(List<Integer> rawRrList) {
+        return cleanRrIntervalsWithStats(rawRrList).cleanRr;
     }
 
     private static Metrics calculateRawMetrics(List<Integer> rawRrList) {
@@ -242,9 +281,14 @@ public class HrvCalculator {
             return new Metrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 1.0, 0, 100.0, false);
         }
 
-        List<Double> cleanRr = cleanRrIntervals(rawRrList);
+        CleanRrResult cleanResult = cleanRrIntervalsWithStats(rawRrList);
+        List<Double> cleanRr = cleanResult.cleanRr;
+        int artifactsDetected = cleanResult.artifactsDetected;
+        double artifactPct = cleanResult.artifactPct;
+        boolean hasConsecutiveArtifacts = cleanResult.hasConsecutiveArtifacts;
+
         if (cleanRr.size() < 16) {
-            return new Metrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 1.0, 0, 100.0, false);
+            return new Metrics(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.0, 1.0, artifactsDetected, artifactPct, false);
         }
 
         int N = cleanRr.size();
@@ -287,7 +331,17 @@ public class HrvCalculator {
 
         List<Integer> cleanRrInt = new ArrayList<>();
         for (double d : cleanRr) cleanRrInt.add((int) Math.round(d));
-        double baevskySi = calculateBaevskySI(cleanRrInt);
+
+        double rawBaevskySi = calculateBaevskySI(cleanRrInt);
+        double mxdmMs = cleanRrInt.isEmpty() ? 0.0 : (Collections.max(cleanRrInt) - Collections.min(cleanRrInt));
+
+        boolean isMachineRhythm = !hasConsecutiveArtifacts
+                && artifactPct <= MACHINE_RHYTHM_MAX_ARTIFACT_PCT
+                && mxdmMs <= MACHINE_RHYTHM_MAX_MXDM_MS;
+
+        double baevskySi = isMachineRhythm
+                ? Math.min(rawBaevskySi, MACHINE_RHYTHM_SI_CAP)
+                : rawBaevskySi;
 
         double rTol = 0.2 * sdnn;
         if (rTol < 1.0) rTol = 1.0;
@@ -375,10 +429,11 @@ public class HrvCalculator {
 
         // Честный расчет LF/HF ratio
         double lfHfRatio = (hfPower > 0) ? (lfPower / hfPower) : 0.0;
-        boolean isValid = validateMetrics(rmssd, baevskySi, sd1sd2Ratio, 0.0);
+        boolean isValid = validateMetrics(rmssd, baevskySi, sd1sd2Ratio, artifactPct);
 
-        return new Metrics(rmssd, sdnn, pnn50, lfPower, hfPower, totalPower, lfHfRatio, 
-                           sd1, sd2, sd1sd2Ratio, baevskySi, sampleEntropy, dfaAlpha1, 0, 0.0, isValid);
+        return new Metrics(rmssd, sdnn, pnn50, lfPower, hfPower, totalPower, lfHfRatio,
+                           sd1, sd2, sd1sd2Ratio, baevskySi, sampleEntropy, dfaAlpha1,
+                           artifactsDetected, artifactPct, isValid);
     }
 
     public static Metrics calculate(List<Integer> rawRrList) {
@@ -509,7 +564,7 @@ public class HrvCalculator {
             int binIndex = (rr - minRr) / binSize;
             if (binIndex >= numBins) binIndex = numBins - 1;
             if (binIndex < 0) binIndex = 0;
-            
+
             bins[binIndex]++;
             if (bins[binIndex] > maxFreq) {
                 maxFreq = bins[binIndex];
