@@ -211,7 +211,7 @@ public class PdfExporter {
         int validCount = 0;
         if (snapshots != null && !snapshots.isEmpty()) {
             for (HrvSnapshotEntity s : snapshots) {
-                if (s.getBaevskySi() > 300 || s.getBaevskySi() <= 0) continue;
+                if (s.getBaevskySi() <= 0) continue;
                 avgRmssd += s.getRmssd();
                 avgSdnn += s.getSdnn();
                 avgSi += s.getBaevskySi();
@@ -313,7 +313,21 @@ public class PdfExporter {
 
             String statusTitle, statusDesc;
             int statusColor;
-            if (avgSi < 50) {
+            boolean lowRmssd = (avgRmssd > 0.0 && avgRmssd < 20.0);
+            boolean noModulation = (iaPercent < 5.0 && avgLfHf < 1.05);
+            boolean machineOrLowVar = lowRmssd || (avgSdnn > 0.0 && avgSdnn < 25.0 && avgSi >= 500.0);
+
+            if (machineOrLowVar && noModulation) {
+                if (avgSi >= 1500.0) {
+                    statusTitle = "ЖЁСТКАЯ МОБИЛИЗАЦИЯ (Ригидный ритм / «машинный» профиль)";
+                    statusDesc = "Признаки жёсткой мобилизации и высокой ригидности ритма на фоне отсутствия модуляции. Указывает на выраженный стресс, переутомление или недомогание (вирусное недомогание/простуда, физическое утомление, сонливость); при включении модуляции ожидается переход в когерентность.";
+                    statusColor = Color.parseColor("#991B1B");
+                } else {
+                    statusTitle = "ПОВЫШЕННОЕ НАПРЯЖЕНИЕ (Сниженная вариабельность / стресс или недомогание)";
+                    statusDesc = "Состояние повышенного напряжения регуляторных систем при низком RMSSD и отсутствии модуляции. Может отражать стресс, переутомление или начальное недомогание; при включении модуляции возможен переход в когерентность.";
+                    statusColor = Color.parseColor("#B45309");
+                }
+            } else if (avgSi < 50) {
                 statusTitle = "ВАГОТОНИЯ (Парасимпатическое преобладание)";
                 statusDesc = "Выраженное преобладание парасимпатического отдела. Организм находится в зоне глубокого восстановления, отдыха или спортивной брадикардии.";
                 statusColor = Color.parseColor("#047857");
@@ -604,7 +618,7 @@ public class PdfExporter {
             }
 
             SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
-            int rowsPerPage = 22;
+            int rowsPerPage = 21;
             int totalLogSnapshots = logSnapshots.size();
             Set<Integer> printedMayerRunIndices = new HashSet<>();
             boolean printedGlobalMayerSummary = false;
@@ -614,7 +628,12 @@ public class PdfExporter {
             mayerAnnotationPaint.setColor(Color.parseColor("#831843"));
             int annotationWidth = PAGE_WIDTH - 2 * MARGIN - 16;
 
-            int lastLogY = 65;
+            TextPaint logLegendPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
+            logLegendPaint.setTextSize(7.2f);
+            logLegendPaint.setColor(Color.parseColor("#475569"));
+            String logLegendText = "Легенда: серый фон — RMSSD < 10 мс (низкая вариабельность / без когерентности); голубой градиент — дыхание 1/2; розовый фон — тест частоты Майера.";
+
+            int lastLogY = 76;
             int snapshotIdx = 0;
             while (snapshotIdx < totalLogSnapshots) {
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
@@ -625,9 +644,15 @@ public class PdfExporter {
                 textPaint.setColor(Color.parseColor("#0F172A"));
                 textPaint.setTextSize(11f);
                 textPaint.setFakeBoldText(true);
-                canvasN.drawText("6. Хронологический лог сессии (Микро-срезы и макро-дампы)", MARGIN, 42, textPaint);
+                canvasN.drawText("6. Хронологический лог сессии (Микро-срезы и макро-дампы)", MARGIN, 40, textPaint);
 
-                int startY = 65;
+                canvasN.save();
+                canvasN.translate(MARGIN, 45);
+                StaticLayout.Builder.obtain(logLegendText, 0, logLegendText.length(), logLegendPaint, PAGE_WIDTH - 2 * MARGIN)
+                        .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvasN);
+                canvasN.restore();
+
+                int startY = 72;
                 textPaint.setTextSize(8.0f);
                 textPaint.setFakeBoldText(true);
                 textPaint.setColor(Color.parseColor("#0F172A"));
@@ -733,10 +758,15 @@ public class PdfExporter {
 
                     float modSec = s.getModulationSec() > 0 ? s.getModulationSec() : 10.0f;
                     String ratioLabel = isPstiPhase ? "--" : ("1/2".equals(s.getBreathRatio()) ? "1/2" : "1/1");
+                    float rowTop = currentYLog - 8f;
+                    float rowBottom = currentYLog + 6f;
+
+                    if (s.getRmssd() < 10.0) {
+                        fillPaint.setColor(Color.parseColor("#E5E7EB"));
+                        canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
+                    }
 
                     if (!isPstiPhase && !isTestModeCurrent && "1/2".equals(ratioLabel)) {
-                        float rowTop = currentYLog - 8f;
-                        float rowBottom = currentYLog + 6f;
                         LinearGradient ratio1of2Gradient = new LinearGradient(
                                 MARGIN,
                                 rowTop,
@@ -754,7 +784,7 @@ public class PdfExporter {
 
                     if (isTestModeCurrent) {
                         fillPaint.setColor(Color.parseColor("#FDF2F8"));
-                        canvasN.drawRect(MARGIN, currentYLog - 8, PAGE_WIDTH - MARGIN, currentYLog + 6, fillPaint);
+                        canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
                     }
 
                     double lf = s.getLfPower();
