@@ -721,7 +721,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 if (isPostiPhase) {
                     onLog(String.format(Locale.US, "[Дамп (Тест PSTI #%d) завершен]", currentDumpIndex));
 
-                    // Вычисление индекса PSTI по отношению средней LF/HF чистых 150-RR окон до теста к средней LF/HF чистых 150-RR окон теста (потолок 100%)
+                    // Вычисление индекса PSTI по отношению средней LF/HF чистых 150-RR окон теста к средней LF/HF чистых 150-RR окон до теста (потолок 100%)
                     List<Double> cleanTrainingSamples = (isBound && hrvService != null)
                             ? hrvService.getCleanTrainingLfHfList()
                             : new ArrayList<>();
@@ -739,7 +739,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                 "[PSTI ПРОПУСК] Дамп #%d пропущен: недостаточно полных чистых окон 150 RR (до теста: %d окон, среднее=%.4f; тест: %d окон, среднее=%.4f)",
                                 currentDumpIndex, cleanTrainingSamples.size(), meanTrainingLfHf, cleanTestSamples.size(), meanTestLfHf));
                     } else {
-                        double lfHfRatio = meanTrainingLfHf / meanTestLfHf;
+                        // Среднее по тесту PSTI / среднее по тренировке; формат вывода сохранен
+                        double lfHfRatio = meanTestLfHf / meanTrainingLfHf;
                         double dumpPstiScore = Math.min(100.0, 100.0 * lfHfRatio);
 
                         lastPstiLfHfRatio = lfHfRatio;
@@ -747,7 +748,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         lastPstiScore = getAveragePstiScore();
 
                         onLog(String.format(Locale.US,
-                                "[PSTI РЕЗУЛЬТАТ] Дамп #%d: %.1f%% (среднее по тесту: %.1f%%, отношение средних до/тест: %.4f, ср. до теста [150 RR x%d]: %.4f, ср. тест [150 RR x%d]: %.4f)",
+                                "[PSTI РЕЗУЛЬТАТ] Дамп #%d: %.1f%% (среднее по тесту: %.1f%%, отношение средних тест/до: %.4f, ср. до теста [150 RR x%d]: %.4f, ср. тест [150 RR x%d]: %.4f)",
                                 currentDumpIndex, dumpPstiScore, lastPstiScore, lfHfRatio,
                                 cleanTrainingSamples.size(), meanTrainingLfHf,
                                 cleanTestSamples.size(), meanTestLfHf));
@@ -1754,6 +1755,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                     updateMayerTestButtonAvailability();
                                     updatePresetButtonsState();
 
+                                    // Сначала запускаем часы/пейсер, затем передаем фазу в активный MasterClock
+                                    startClockAndPacerAfterCalibration(initialPhase);
+
                                     if (isBound && hrvService != null) {
                                         hrvService.adjustServicePhase(initialPhase);
                                     }
@@ -1761,8 +1765,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                     if (ui.tvStatusValue != null) {
                                         ui.tvStatusValue.postDelayed(() -> updateRightPanelStatus(), 1000);
                                     }
-
-                                    startClockAndPacerAfterCalibration(initialPhase);
                                 });
                             }
                         }
