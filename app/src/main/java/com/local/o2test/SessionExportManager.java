@@ -377,7 +377,7 @@ public class SessionExportManager {
                                 snapshot.getPhim(),
                                 normalizedRatio
                         );
-                        if (entity.getBaevskySi() > 0 && entity.getBaevskySi() <= 300) {
+                        if (entity.getBaevskySi() > 0) {
                             entityList.add(entity);
                             if (snapshot.isMacroDump()) {
                                 dumpSnapshotsCount++;
