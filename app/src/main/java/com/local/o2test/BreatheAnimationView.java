@@ -337,9 +337,9 @@ public class BreatheAnimationView extends View {
                     new int[]{innerColor, outerColor}, new float[]{0.0f, 1.0f}, Shader.TileMode.CLAMP));
             canvas.drawCircle(100, 100, petalRadius, petalPaint);
 
-            canvas.restore(); // снимаем rotate(activeRotation, 100f, 100f)
-            canvas.restore(); // снимаем translate(dx, dy) и scale(scale, scale)
-            // Удалён избыточный третий canvas.restore(), открытый выше clipPath до ветвления if/else
+            canvas.restore();
+            canvas.restore();
+            canvas.restore();
         }
 
         // 2. Отрисовка шкалы, делений, цифр и внешних колец прогресса
