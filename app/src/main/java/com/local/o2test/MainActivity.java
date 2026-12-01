@@ -17,6 +17,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Layout;
 import android.text.SpannableString;
@@ -29,15 +30,26 @@ import android.widget.Toast;
 import com.local.o2test.db.AppDatabase;
 import com.local.o2test.db.entity.ProfileEntity;
 
+import org.json.JSONObject;
+
 import java.io.File;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.Enumeration;
+import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Queue;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -47,12 +59,20 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private static final String TAG = "MainActivity";
 
     private static final String PREF_NAME = "O2AppPrefs";
+    private static final String PREF_KEY_VIDEO_RENDER_MODE = "video_render_mode";
+    private static final String VIDEO_MODE_BROADCAST = "broadcast";
+    private static final String VIDEO_MODE_SINGLE = "single";
+
     private static final int PI_SMOOTHING_WINDOW = 5;
     private static final int CALIBRATION_TARGET = 100;
     private static final int TARGET_RR_PER_DUMP = 300;
     private static final float PRESET_DISABLED_ALPHA = 0.45f;
     private static final float DEFAULT_FM_HZ = 1.0f / 12.0f; // ~0.083333336 Гц (соответствует периоду 12.0 с / 12000 мс)
     private static final long DEFAULT_MODULATION_PERIOD_MS = 12000L;
+
+    // Параметры UDP-трансляции состояния и метрик для клиента
+    private static final int UDP_BROADCAST_PORT = 45678;
+    private static final long UDP_BROADCAST_INTERVAL_MS = 100L;
 
     private O2BleManager bleManager;
     private PolarH10Manager polarManager;
@@ -97,6 +117,18 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private final List<Double> cycleLfHfValuesList = new ArrayList<>();
     private String currentLfHfDisplayStr = "--";
 
+    // Числовое состояние метрик для телеметрии по UDP (NaN — значение ещё не рассчитано)
+    private volatile float currentBroadcastPhase = 0f;
+    private volatile double lastPhimNumeric = Double.NaN;
+    private volatile double lastLfHfNumeric = Double.NaN;
+    private volatile double lastTpNumeric = Double.NaN;
+    private volatile double lastIaNumeric = Double.NaN;
+
+    // Пассивный флаг режима «Трансляция» («broadcast» / «single»)
+    private volatile boolean isBroadcastModeEnabled = false;
+    private final Handler udpBroadcastHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService udpSendExecutor = Executors.newSingleThreadExecutor();
+
     // Поля-кэши для сохранения состояния метрик при повороте экрана
     private String cachedRmssd = "--";
     private String cachedPnn50 = "--";
@@ -122,6 +154,17 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private boolean wasLandscape = false;
 
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
+
+    private final Runnable udpBroadcastRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!isBroadcastModeEnabled) {
+                return;
+            }
+            sendUdpTelemetryPacketNow();
+            udpBroadcastHandler.postDelayed(this, UDP_BROADCAST_INTERVAL_MS);
+        }
+    };
 
     private static SpannableString getCenteredTitle(String title) {
         SpannableString s = new SpannableString(title);
@@ -165,6 +208,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             if (ui.btnHeart != null) {
                 ui.btnHeart.setAlpha(isProfileAuthorized && isTrainingSelected ? 1.0f : 0.5f);
             }
+            sendUdpTelemetryPacketNow();
         }
 
         @Override
@@ -174,6 +218,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             if (DEBUG) {
                 onLog("[SERVICE] Соединение с сервисом разорвано");
             }
+            sendUdpTelemetryPacketNow();
         }
     };
 
@@ -214,6 +259,16 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         public void openProfilesManager() {
             MainActivity.this.openProfilesManager();
         }
+
+        @Override
+        public void onVideoRenderModeChanged(String mode, String label) {
+            isBroadcastModeEnabled = VIDEO_MODE_BROADCAST.equals(mode);
+            if (!isBroadcastModeEnabled) {
+                currentBroadcastPhase = 0f;
+            }
+            updateUdpBroadcastLoopState();
+            sendUdpTelemetryPacketNow();
+        }
     };
 
     private final PasswordAuthManager.AuthCallback authCallback = new PasswordAuthManager.AuthCallback() {
@@ -224,6 +279,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         @Override
         public void onExitRequested() {
+            isBroadcastModeEnabled = false;
+            stopUdpBroadcastLoop();
+            sendUdpTelemetryPacketNow();
             stopAudioAndClockInService();
             if (ui != null && ui.pacerView != null) ui.pacerView.stopMonitoring();
             finish();
@@ -260,6 +318,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 } else {
                     runOnUiThread(() -> updatePresetButtonsState());
                 }
+                sendUdpTelemetryPacketNow();
             }
 
             @Override
@@ -291,6 +350,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         ui.pacerView.setPointerValue(periodSec);
                     }
                 });
+                sendUdpTelemetryPacketNow();
             }
 
             @Override
@@ -338,6 +398,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             Toast.makeText(MainActivity.this, String.format(Locale.US, "Найден индивидуальный FM: %.4f Hz", calculatedFm), Toast.LENGTH_LONG).show();
         });
 
+        sendUdpTelemetryPacketNow();
+
         if (activeProfileId != -1L) {
             dbExecutor.execute(() -> {
                 try {
@@ -355,6 +417,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 }
             });
         }
+    }
+
+    private double calculateIaPctFromPower(double lfPower, double hfPower) {
+        double iaNorm = (lfPower + hfPower > 0.0) ? (2.0 * lfPower / (lfPower + hfPower)) : 1.0;
+        return Math.max(0.0, Math.min(100.0, (iaNorm - 1.0) * 100.0));
     }
 
     /**
@@ -448,6 +515,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (logChange) {
             onLog("[РЕЖИМ ДЫХАНИЯ] Выбрано соотношение фаз: " + normalized);
         }
+        sendUdpTelemetryPacketNow();
     }
 
     private void onPreset1of1Clicked() {
@@ -524,8 +592,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         rebindUiListeners();
 
+        SharedPreferences prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
+        String savedMode = prefs.getString(PREF_KEY_VIDEO_RENDER_MODE, VIDEO_MODE_SINGLE);
+        isBroadcastModeEnabled = VIDEO_MODE_BROADCAST.equals(savedMode);
+        updateUdpBroadcastLoopState();
+
         setContentView(ui.mainLayout);
-        PasswordAuthManager.checkMasterPasswordOnStart(this, getSharedPreferences(PREF_NAME, MODE_PRIVATE), authCallback);
+        PasswordAuthManager.checkMasterPasswordOnStart(this, prefs, authCallback);
     }
 
     /**
@@ -618,8 +691,20 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             public void onMicroSliceCalculated(int sliceIndex, int dumpIndex, boolean isPstiPhase, HrvCalculator.Metrics metrics) {
                 if (metrics != null && metrics.isValid) {
                     final String updatedLfHfStr = String.format(Locale.US, "%.2f", metrics.lfHfRatio);
+                    final double microIaPct = calculateIaPctFromPower(metrics.lfPower, metrics.hfPower);
+                    final String updatedIaStr = String.format(Locale.US, "%.0f", microIaPct);
+                    final String updatedTpStr = String.format(Locale.US, "%.0f ms²", metrics.totalPower);
+
+                    lastLfHfNumeric = metrics.lfHfRatio;
+                    lastTpNumeric = metrics.totalPower;
+                    lastIaNumeric = microIaPct;
                     currentLfHfDisplayStr = updatedLfHfStr;
-                    runOnUiThread(() -> updateMetricsDisplay(cachedRmssd, cachedPnn50, updatedLfHfStr, cachedTp));
+
+                    runOnUiThread(() -> {
+                        updateMetricsDisplay(cachedRmssd, cachedPnn50, updatedLfHfStr, updatedTpStr);
+                        updateAttractorIndexDisplay(updatedIaStr);
+                    });
+                    sendUdpTelemetryPacketNow();
                 }
             }
 
@@ -636,12 +721,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
             @Override
             public void onPhaseCorrectionCalculated(float correctionDelta) {
+                lastPhimNumeric = correctionDelta;
                 runOnUiThread(() -> {
                     updatePhimIndexDisplay(correctionDelta);
                     if (isBound && hrvService != null && isRecording) {
                         hrvService.adjustServicePhase(correctionDelta);
                     }
                 });
+                sendUdpTelemetryPacketNow();
             }
 
             @Override
@@ -656,6 +743,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     updateMayerTestButtonAvailability();
                     updatePresetButtonsState();
                 });
+                sendUdpTelemetryPacketNow();
             }
 
             @Override
@@ -695,7 +783,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                 // Синхронизируем фазовое значение (из цикла ~50 с) из контекста сервиса
                 if (context != null) {
-                    float macroPhase = context.getMacroPhase();
+                    final float macroPhase = context.getMacroPhase();
+                    lastPhimNumeric = macroPhase;
                     runOnUiThread(() -> updatePhimIndexDisplay(macroPhase));
                 }
 
@@ -703,6 +792,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 double dumpLfHf = (hrv != null) ? hrv.lfHfRatio : 0.0;
                 String dumpLfHfStr = (hrv != null) ? String.format(Locale.US, "%.2f", dumpLfHf) : "--";
                 if (hrv != null) {
+                    lastLfHfNumeric = hrv.lfHfRatio;
+                    lastTpNumeric = hrv.totalPower;
                     currentLfHfDisplayStr = dumpLfHfStr;
                 }
 
@@ -791,8 +882,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     String rmssdStr = String.format(Locale.US, "%.1f ms", hrv.rmssd);
                     String pnn50Str = String.format(Locale.US, "%.1f%%", hrv.pnn50);
 
-                    double iaNorm = (hrv.lfPower + hrv.hfPower > 0) ? (2.0 * hrv.lfPower / (hrv.lfPower + hrv.hfPower)) : 1.0;
-                    double iaPct = Math.max(0.0, Math.min(100.0, (iaNorm - 1.0) * 100.0));
+                    double iaPct = calculateIaPctFromPower(hrv.lfPower, hrv.hfPower);
+                    lastIaNumeric = iaPct;
                     String iaStr = String.format(Locale.US, "%.0f", iaPct);
 
                     String tpStr = String.format(Locale.US, "%.0f ms²", hrv.totalPower);
@@ -803,6 +894,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         updateAttractorIndexDisplay(iaStr);
                     });
                 }
+
+                sendUdpTelemetryPacketNow();
             }
         };
     }
@@ -841,6 +934,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 modulationManager.setModulationPeriodMs(newDurationMs);
                 modulationManager.applyModulation(hrvService, isBound);
                 onLog(String.format(Locale.US, "[МОДУЛЯЦИЯ] Период изменен пользователем: %.1f сек", value));
+                sendUdpTelemetryPacketNow();
             });
         }
 
@@ -913,6 +1007,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (ui.btnExit != null) {
             ui.btnExit.setOnClickListener(v -> {
+                isBroadcastModeEnabled = false;
+                stopUdpBroadcastLoop();
+                sendUdpTelemetryPacketNow();
                 stopAudioAndClockInService();
                 if (ui != null && ui.pacerView != null) {
                     ui.pacerView.stopMonitoring();
@@ -1024,6 +1121,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                             } else {
                                 onLog("[ТРЕНИРОВКА ВЫБРАНА] " + currentWorkoutMode);
                             }
+
+                            sendUdpTelemetryPacketNow();
 
                             if (isRecording) {
                                 isTrainingModeActive = true;
@@ -1275,6 +1374,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                             if (DEBUG) {
                                 onLog(String.format(Locale.US, "[ПРОФИЛЬ] Инициализирован FM из базы: %.4f Hz", profileFm));
                             }
+                            sendUdpTelemetryPacketNow();
                         });
                     } catch (Exception e) {
                         e.printStackTrace();
@@ -1311,6 +1411,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     updatePresetButtonsState();
                     onLog("[GATEKEEPER] Активный профиль удален. Сессия завершена.");
                     Toast.makeText(MainActivity.this, "Активный профиль был удален. Сессия остановлена.", Toast.LENGTH_LONG).show();
+                    sendUdpTelemetryPacketNow();
                 }
             }
 
@@ -1372,6 +1473,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
 
         stopAudioAndClockInService();
+
+        currentBroadcastPhase = 0f;
+        lastPhimNumeric = Double.NaN;
+        lastLfHfNumeric = Double.NaN;
+        lastTpNumeric = Double.NaN;
+        lastIaNumeric = Double.NaN;
 
         currentBreathRatio = "1/1";
         if (ui != null && ui.pacerView != null) {
@@ -1461,22 +1568,28 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         } else {
             onLog("Мониторинг активен для профиля: " + activeProfileName + ", режим: " + currentWorkoutMode);
         }
+
+        sendUdpTelemetryPacketNow();
     }
 
     private void startClockAndPacerAfterCalibration(float initialPhase) {
         if (!isRecording || !isBound || hrvService == null) return;
 
+        currentBroadcastPhase = wrapPhase01(initialPhase);
         hrvService.startAudioAndClock(MainActivity.this, initialPhase, phase -> {
+            currentBroadcastPhase = wrapPhase01(phase);
             if (isRecording && !hrvService.isPostiTraceActive() && isCalibrationCompleted) {
                 if (ui.pacerView != null) {
                     ui.pacerView.updatePhaseExternal(phase);
                 }
             }
         });
+        sendUdpTelemetryPacketNow();
     }
 
     private void startPostiTraceWindow() {
         postiStartTime = System.currentTimeMillis();
+        currentBroadcastPhase = 0f;
 
         stopAudioAndClockInService();
 
@@ -1498,6 +1611,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updatePacerPeriodRegulatorState();
         updatePresetButtonsState();
         onLog("[PSTI] Модуляция остановлена. Запуск замера индекса консолидации барорефлекса PSTI в сервисе...");
+        sendUdpTelemetryPacketNow();
     }
 
     private double calculateBaselineLfHf(List<Integer> rrList) {
@@ -1519,6 +1633,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         isRecording = false;
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
+        currentBroadcastPhase = 0f;
+        lastPhimNumeric = Double.NaN;
+        lastLfHfNumeric = Double.NaN;
+        lastTpNumeric = Double.NaN;
+        lastIaNumeric = Double.NaN;
+
         currentBreathRatio = "1/1";
         if (ui != null && ui.pacerView != null) {
             ui.pacerView.setBreathRatio("1/1");
@@ -1590,6 +1710,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                             }
                             updatePacerPeriodRegulatorState();
                             updatePresetButtonsState();
+                            sendUdpTelemetryPacketNow();
                         }
                     });
                 } catch (Exception e) {
@@ -1598,6 +1719,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             });
         } else {
             updateMayerFrequencyIndexDisplay("--");
+            sendUdpTelemetryPacketNow();
         }
 
         if (ui.btnHeart != null) {
@@ -1720,6 +1842,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                 completedCyclesInCurrentDump = 0;
 
                                 baselineLfHf = calculateBaselineLfHf(phaseBuffer);
+                                lastLfHfNumeric = baselineLfHf;
                                 currentLfHfDisplayStr = String.format(Locale.US, "%.2f", baselineLfHf);
                                 onLog(String.format(Locale.US, "[Калибровка] Базовый Baseline LF/HF (по 100 интервалам): %.2f", baselineLfHf));
 
@@ -1732,6 +1855,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                         : fixedModulationPeriodMs;
                                 float startPhase = MayerWaveAnalyzer.calculateInitialPhase(phaseBuffer, activePeriodMs);
                                 final float initialPhase = HrvForegroundService.shiftPhaseToWindowEnd(startPhase, calibrationTotalMs, activePeriodMs);
+                                lastPhimNumeric = initialPhase;
+                                currentBroadcastPhase = wrapPhase01(initialPhase);
 
                                 if (DEBUG) {
                                     onLog(String.format(Locale.US,
@@ -1792,9 +1917,156 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     };
 
+    private static float wrapPhase01(float rawPhase) {
+        float p = rawPhase % 1.0f;
+        if (p < 0f) {
+            p += 1.0f;
+        }
+        return p;
+    }
+
+    private void updateUdpBroadcastLoopState() {
+        udpBroadcastHandler.removeCallbacks(udpBroadcastRunnable);
+        if (isBroadcastModeEnabled) {
+            udpBroadcastHandler.post(udpBroadcastRunnable);
+        }
+    }
+
+    private void stopUdpBroadcastLoop() {
+        udpBroadcastHandler.removeCallbacks(udpBroadcastRunnable);
+    }
+
+    private void sendUdpTelemetryPacketNow() {
+        final boolean broadcastActive = isBroadcastModeEnabled;
+        final boolean soloMode = !broadcastActive;
+        final boolean isPstiPhase = isBound && hrvService != null && hrvService.isPostiTraceActive();
+        final boolean modulationActive = isRecording && isCalibrationCompleted && !isPstiPhase;
+
+        long periodMs = (isBound && hrvService != null && hrvService.getModulationPeriodMs() > 0L)
+                ? hrvService.getModulationPeriodMs()
+                : fixedModulationPeriodMs;
+        if (periodMs <= 0L && modulationManager != null && modulationManager.getModulationPeriodMs() > 0L) {
+            periodMs = modulationManager.getModulationPeriodMs();
+        }
+        if (periodMs <= 0L) {
+            periodMs = DEFAULT_MODULATION_PERIOD_MS;
+        }
+        final float periodSec = periodMs / 1000.0f;
+        final float phase = modulationActive ? wrapPhase01(currentBroadcastPhase) : 0f;
+        final String ratio = "1/2".equals(currentBreathRatio) ? "1/2" : "1/1";
+        final long masterElapsedMs = SystemClock.elapsedRealtime();
+
+        final String workoutMode = currentWorkoutMode != null ? currentWorkoutMode : "Базовый мониторинг";
+        final int blockNumber = Math.max(1, currentBlockNumber);
+        final int blockTotal = Math.max(1, trainingTargetX);
+        final String phaseMode = isPstiPhase ? "Тест PSTI" : "Тренировка";
+
+        final double phimVal = lastPhimNumeric;
+        final double lfHfVal = lastLfHfNumeric;
+        final double tpVal = lastTpNumeric;
+        final double iaVal = lastIaNumeric;
+        final double pstiVal = lastPstiScore;
+
+        udpSendExecutor.execute(() -> {
+            try {
+                JSONObject json = new JSONObject();
+                json.put("broadcastActive", broadcastActive);
+                json.put("soloMode", soloMode);
+                json.put("modulationActive", modulationActive);
+                json.put("phase", (double) phase);
+                json.put("ratio", ratio);
+                json.put("periodSec", (double) periodSec);
+                json.put("masterElapsedMs", masterElapsedMs);
+
+                json.put("workoutMode", workoutMode);
+                json.put("modeName", workoutMode);
+                json.put("blockNumber", blockNumber);
+                json.put("blockIndex", blockNumber);
+                json.put("blockTotal", blockTotal);
+                json.put("isPstiPhase", isPstiPhase);
+                json.put("phaseMode", phaseMode);
+
+                if (!Double.isNaN(phimVal) && !Double.isInfinite(phimVal)) {
+                    json.put("phim", phimVal);
+                    json.put("Phm", phimVal);
+                }
+                if (!Double.isNaN(lfHfVal) && !Double.isInfinite(lfHfVal)) {
+                    json.put("lfHfRatio", lfHfVal);
+                    json.put("lfHf50", lfHfVal);
+                }
+                if (!Double.isNaN(tpVal) && !Double.isInfinite(tpVal)) {
+                    json.put("totalPower", tpVal);
+                    json.put("tp", tpVal);
+                }
+                if (!Double.isNaN(iaVal) && !Double.isInfinite(iaVal)) {
+                    json.put("stressIndex", iaVal);
+                    json.put("ia", iaVal);
+                }
+                if (!Double.isNaN(pstiVal) && !Double.isInfinite(pstiVal)) {
+                    json.put("pstiScore", pstiVal);
+                    json.put("psti", pstiVal);
+                }
+
+                byte[] payloadBytes = json.toString().getBytes(StandardCharsets.UTF_8);
+                Set<InetAddress> targets = collectUdpTargetAddresses();
+
+                try (DatagramSocket socket = new DatagramSocket()) {
+                    socket.setBroadcast(true);
+                    for (InetAddress target : targets) {
+                        DatagramPacket packet = new DatagramPacket(
+                                payloadBytes,
+                                payloadBytes.length,
+                                target,
+                                UDP_BROADCAST_PORT
+                        );
+                        socket.send(packet);
+                    }
+                }
+            } catch (Exception ignored) {
+                // Ошибки сети не прерывают работу приложения и основного потока
+            }
+        });
+    }
+
+    private static Set<InetAddress> collectUdpTargetAddresses() {
+        Set<InetAddress> targets = new LinkedHashSet<>();
+        try {
+            targets.add(InetAddress.getByName("127.0.0.1"));
+        } catch (Exception ignored) {
+        }
+        try {
+            targets.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Exception ignored) {
+        }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces != null) {
+                while (interfaces.hasMoreElements()) {
+                    NetworkInterface ni = interfaces.nextElement();
+                    if (!ni.isUp() || ni.isLoopback()) {
+                        continue;
+                    }
+                    for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                        InetAddress broadcast = ia.getBroadcast();
+                        if (broadcast != null) {
+                            targets.add(broadcast);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return targets;
+    }
+
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        isBroadcastModeEnabled = false;
+        stopUdpBroadcastLoop();
+        sendUdpTelemetryPacketNow();
+        udpSendExecutor.shutdownNow();
+
         stopMonitoring();
         stopAudioAndClockInService();
 
