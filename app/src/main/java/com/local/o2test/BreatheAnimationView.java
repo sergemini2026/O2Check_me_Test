@@ -421,4 +421,4 @@ public class BreatheAnimationView extends View {
         int b = (int) (Color.blue(colorA) + fraction * (Color.blue(colorB) - Color.blue(colorA)));
         return Color.argb(a, r, g, b);
     }
-}[span_0](start_span)[span_0](end_span)
+}
