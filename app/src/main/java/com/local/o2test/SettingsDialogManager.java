@@ -12,7 +12,6 @@ import android.os.Looper;
 import android.text.Layout;
 import android.text.SpannableString;
 import android.text.style.AlignmentSpan;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -27,7 +26,7 @@ import java.io.File;
 public class SettingsDialogManager {
 
     private static final long CLICK_DELAY_MS = 500; // Задержка 0.5 сек для визуального отклика
-    private static final int DIALOG_WIDTH_DP = 400;
+    private static final int DIALOG_WIDTH_DP = 300;
     private static final int ITEM_LEFT_INDENT_DP = 36;
 
     public interface SettingsCallback {
@@ -38,6 +37,9 @@ public class SettingsDialogManager {
         boolean isProfileAuthorized();
         String getActiveProfileName();
         void openProfilesManager();
+
+        default void onVideoRenderModeChanged(String mode, String label) {
+        }
     }
 
     private static SpannableString getCenteredTitle(String title) {
@@ -233,6 +235,7 @@ public class SettingsDialogManager {
             String label = (position == 0) ? "Одиночный" : "Трансляция";
 
             if (callback != null) {
+                callback.onVideoRenderModeChanged(modeStr, label);
                 callback.onLog("[НАСТРОЙКИ] Режим видео изменен на: " + label);
             }
             Toast.makeText(context, "Режим видео: " + label, Toast.LENGTH_SHORT).show();
@@ -256,12 +259,12 @@ public class SettingsDialogManager {
         CharSequence[] backupOptions;
         if (hasBackup) {
             backupOptions = new CharSequence[]{
-                "Экспорт базы данных (Создать)",
-                "Импорт базы данных (Восстановить)"
+                "Экспорт базы данных (Создать бэкап)",
+                "Импорт базы данных (Восстановить бэкап)"
             };
         } else {
             backupOptions = new CharSequence[]{
-                "Экспорт базы данных (Создать)",
+                "Экспорт базы данных (Создать бэкап)",
                 "Импорт базы данных (Недоступно: нет файла)"
             };
         }
