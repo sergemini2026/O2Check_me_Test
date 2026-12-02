@@ -365,7 +365,7 @@ public class UiBuilder {
         // =========================================================================
         int landscapeTestBtnMarginDp = 6;
         int portraitTestBtnMarginDp = 26;
-        int splitWindowTestBtnOffsetDp = -10;
+        int splitWindowTestBtnOffsetDp = 10;
         int effectiveTestBtnMarginDp = !isLandscape
                 ? portraitTestBtnMarginDp
                 : (isSplitWindow ? (landscapeTestBtnMarginDp + splitWindowTestBtnOffsetDp) : landscapeTestBtnMarginDp);
