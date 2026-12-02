@@ -2,7 +2,6 @@ package com.local.o2test;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.content.ComponentName;
 import android.content.Context;
@@ -22,9 +21,7 @@ import android.provider.Settings;
 import android.text.Layout;
 import android.text.SpannableString;
 import android.text.style.AlignmentSpan;
-import android.view.Gravity;
 import android.widget.ScrollView;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import com.local.o2test.db.AppDatabase;
@@ -41,7 +38,6 @@ import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
@@ -59,9 +55,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private static final String TAG = "MainActivity";
 
     private static final String PREF_NAME = "O2AppPrefs";
-    private static final String PREF_KEY_VIDEO_RENDER_MODE = "video_render_mode";
-    private static final String VIDEO_MODE_BROADCAST = "broadcast";
-    private static final String VIDEO_MODE_SINGLE = "single";
 
     private static final int PI_SMOOTHING_WINDOW = 5;
     private static final int CALIBRATION_TARGET = 100;
@@ -124,8 +117,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private volatile double lastTpNumeric = Double.NaN;
     private volatile double lastIaNumeric = Double.NaN;
 
-    // Пассивный флаг режима «Трансляция» («broadcast» / «single»)
-    private volatile boolean isBroadcastModeEnabled = false;
+    // Активность UDP-трансляции привязана строго к жизненному циклу сессии (старт/стоп по кнопке «Монитор»)
+    private volatile boolean isSessionUdpActive = false;
     private final Handler udpBroadcastHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService udpSendExecutor = Executors.newSingleThreadExecutor();
 
@@ -158,7 +151,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private final Runnable udpBroadcastRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!isBroadcastModeEnabled) {
+            if (!isSessionUdpActive) {
                 return;
             }
             sendUdpTelemetryPacketNow();
@@ -208,7 +201,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             if (ui.btnHeart != null) {
                 ui.btnHeart.setAlpha(isProfileAuthorized && isTrainingSelected ? 1.0f : 0.5f);
             }
-            sendUdpTelemetryPacketNow();
+            if (isSessionUdpActive) {
+                sendUdpTelemetryPacketNow();
+            }
         }
 
         @Override
@@ -218,7 +213,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             if (DEBUG) {
                 onLog("[SERVICE] Соединение с сервисом разорвано");
             }
-            sendUdpTelemetryPacketNow();
+            if (isSessionUdpActive) {
+                sendUdpTelemetryPacketNow();
+            }
         }
     };
 
@@ -259,16 +256,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         public void openProfilesManager() {
             MainActivity.this.openProfilesManager();
         }
-
-        @Override
-        public void onVideoRenderModeChanged(String mode, String label) {
-            isBroadcastModeEnabled = VIDEO_MODE_BROADCAST.equals(mode);
-            if (!isBroadcastModeEnabled) {
-                currentBroadcastPhase = 0f;
-            }
-            updateUdpBroadcastLoopState();
-            sendUdpTelemetryPacketNow();
-        }
     };
 
     private final PasswordAuthManager.AuthCallback authCallback = new PasswordAuthManager.AuthCallback() {
@@ -279,8 +266,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         @Override
         public void onExitRequested() {
-            isBroadcastModeEnabled = false;
+            isSessionUdpActive = false;
             stopUdpBroadcastLoop();
+            currentBroadcastPhase = 0f;
             sendUdpTelemetryPacketNow();
             stopAudioAndClockInService();
             if (ui != null && ui.pacerView != null) ui.pacerView.stopMonitoring();
@@ -318,7 +306,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 } else {
                     runOnUiThread(() -> updatePresetButtonsState());
                 }
-                sendUdpTelemetryPacketNow();
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
             }
 
             @Override
@@ -350,7 +340,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         ui.pacerView.setPointerValue(periodSec);
                     }
                 });
-                sendUdpTelemetryPacketNow();
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
             }
 
             @Override
@@ -398,7 +390,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             Toast.makeText(MainActivity.this, String.format(Locale.US, "Найден индивидуальный FM: %.4f Hz", calculatedFm), Toast.LENGTH_LONG).show();
         });
 
-        sendUdpTelemetryPacketNow();
+        if (isSessionUdpActive) {
+            sendUdpTelemetryPacketNow();
+        }
 
         if (activeProfileId != -1L) {
             dbExecutor.execute(() -> {
@@ -515,7 +509,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (logChange) {
             onLog("[РЕЖИМ ДЫХАНИЯ] Выбрано соотношение фаз: " + normalized);
         }
-        sendUdpTelemetryPacketNow();
+        if (isSessionUdpActive) {
+            sendUdpTelemetryPacketNow();
+        }
     }
 
     private void onPreset1of1Clicked() {
@@ -593,9 +589,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         rebindUiListeners();
 
         SharedPreferences prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
-        String savedMode = prefs.getString(PREF_KEY_VIDEO_RENDER_MODE, VIDEO_MODE_SINGLE);
-        isBroadcastModeEnabled = VIDEO_MODE_BROADCAST.equals(savedMode);
-        updateUdpBroadcastLoopState();
+        isSessionUdpActive = false;
+        stopUdpBroadcastLoop();
 
         setContentView(ui.mainLayout);
         PasswordAuthManager.checkMasterPasswordOnStart(this, prefs, authCallback);
@@ -704,7 +699,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         updateAttractorIndexDisplay(updatedIaStr);
                         updateMetricsDisplay(cachedRmssd, cachedPnn50, updatedLfHfStr, updatedTpStr);
                     });
-                    sendUdpTelemetryPacketNow();
+                    if (isSessionUdpActive) {
+                        sendUdpTelemetryPacketNow();
+                    }
                 }
             }
 
@@ -728,7 +725,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         hrvService.adjustServicePhase(correctionDelta);
                     }
                 });
-                sendUdpTelemetryPacketNow();
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
             }
 
             @Override
@@ -743,7 +742,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     updateMayerTestButtonAvailability();
                     updatePresetButtonsState();
                 });
-                sendUdpTelemetryPacketNow();
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
             }
 
             @Override
@@ -895,7 +896,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     });
                 }
 
-                sendUdpTelemetryPacketNow();
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
             }
         };
     }
@@ -934,7 +937,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 modulationManager.setModulationPeriodMs(newDurationMs);
                 modulationManager.applyModulation(hrvService, isBound);
                 onLog(String.format(Locale.US, "[МОДУЛЯЦИЯ] Период изменен пользователем: %.1f сек", value));
-                sendUdpTelemetryPacketNow();
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
             });
         }
 
@@ -1007,8 +1012,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (ui.btnExit != null) {
             ui.btnExit.setOnClickListener(v -> {
-                isBroadcastModeEnabled = false;
+                isSessionUdpActive = false;
                 stopUdpBroadcastLoop();
+                currentBroadcastPhase = 0f;
                 sendUdpTelemetryPacketNow();
                 stopAudioAndClockInService();
                 if (ui != null && ui.pacerView != null) {
@@ -1122,7 +1128,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                 onLog("[ТРЕНИРОВКА ВЫБРАНА] " + currentWorkoutMode);
                             }
 
-                            sendUdpTelemetryPacketNow();
+                            if (isSessionUdpActive) {
+                                sendUdpTelemetryPacketNow();
+                            }
 
                             if (isRecording) {
                                 isTrainingModeActive = true;
@@ -1404,7 +1412,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                             if (DEBUG) {
                                 onLog(String.format(Locale.US, "[ПРОФИЛЬ] Инициализирован FM из базы: %.4f Hz", profileFm));
                             }
-                            sendUdpTelemetryPacketNow();
+                            if (isSessionUdpActive) {
+                                sendUdpTelemetryPacketNow();
+                            }
                         });
                     } catch (Exception e) {
                         e.printStackTrace();
@@ -1441,7 +1451,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     updatePresetButtonsState();
                     onLog("[GATEKEEPER] Активный профиль удален. Сессия завершена.");
                     Toast.makeText(MainActivity.this, "Активный профиль был удален. Сессия остановлена.", Toast.LENGTH_LONG).show();
-                    sendUdpTelemetryPacketNow();
+                    if (isSessionUdpActive) {
+                        sendUdpTelemetryPacketNow();
+                    }
                 }
             }
 
@@ -1599,6 +1611,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             onLog("Мониторинг активен для профиля: " + activeProfileName + ", режим: " + currentWorkoutMode);
         }
 
+        isSessionUdpActive = true;
+        updateUdpBroadcastLoopState();
         sendUdpTelemetryPacketNow();
     }
 
@@ -1614,7 +1628,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 }
             }
         });
-        sendUdpTelemetryPacketNow();
+        if (isSessionUdpActive) {
+            sendUdpTelemetryPacketNow();
+        }
     }
 
     private void startPostiTraceWindow() {
@@ -1641,7 +1657,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updatePacerPeriodRegulatorState();
         updatePresetButtonsState();
         onLog("[PSTI] Модуляция остановлена. Запуск замера индекса консолидации барорефлекса PSTI в сервисе...");
-        sendUdpTelemetryPacketNow();
+        if (isSessionUdpActive) {
+            sendUdpTelemetryPacketNow();
+        }
     }
 
     private double calculateBaselineLfHf(List<Integer> rrList) {
@@ -1663,6 +1681,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         isRecording = false;
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
+        isSessionUdpActive = false;
+        stopUdpBroadcastLoop();
         currentBroadcastPhase = 0f;
         lastPhimNumeric = Double.NaN;
         lastLfHfNumeric = Double.NaN;
@@ -1957,7 +1977,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private void updateUdpBroadcastLoopState() {
         udpBroadcastHandler.removeCallbacks(udpBroadcastRunnable);
-        if (isBroadcastModeEnabled) {
+        if (isSessionUdpActive) {
             udpBroadcastHandler.post(udpBroadcastRunnable);
         }
     }
@@ -1967,7 +1987,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     private void sendUdpTelemetryPacketNow() {
-        final boolean broadcastActive = isBroadcastModeEnabled;
+        final boolean broadcastActive = isSessionUdpActive;
         final boolean soloMode = !broadcastActive;
         final boolean isPstiPhase = isBound && hrvService != null && hrvService.isPostiTraceActive();
         final boolean modulationActive = isRecording && isCalibrationCompleted && !isPstiPhase;
@@ -2052,8 +2072,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         socket.send(packet);
                     }
                 }
-            } catch (Exception ignored) {
-                // Ошибки сети не прерывают работу приложения и основного потока
+            } catch (Exception e) {
+                onLog("[UDP ОШИБКА] Не удалось отправить пакет: " + e.getMessage());
             }
         });
     }
@@ -2092,8 +2112,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        isBroadcastModeEnabled = false;
+        isSessionUdpActive = false;
         stopUdpBroadcastLoop();
+        currentBroadcastPhase = 0f;
         sendUdpTelemetryPacketNow();
         udpSendExecutor.shutdownNow();
 
