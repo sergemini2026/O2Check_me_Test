@@ -168,6 +168,14 @@ public class UiBuilder {
         DisplayMetrics dm = context.getResources().getDisplayMetrics();
         boolean isLandscape = dm.widthPixels > dm.heightPixels;
 
+        // =========================================================================
+        // [ДВУХОКОННЫЙ РЕЖИМ / SPLIT-SCREEN] Определение признака двухоконного окна
+        // При работе двух приложений в split-screen сохраняется isLandscape = true,
+        // но соотношение сторон окна становится более сжатым по высоте (<= 1.35).
+        // =========================================================================
+        float aspectRatio = (float) dm.widthPixels / Math.max(1, dm.heightPixels);
+        boolean isSplitWindow = isLandscape && aspectRatio <= 1.35f;
+
         int btnBarHeightPx = (int) (52 * dm.density);
         btnBar.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, btnBarHeightPx));
@@ -350,11 +358,23 @@ public class UiBuilder {
         // Интеграция TestButtonContainer вместо обычной кнопки
         v.btnTest = new TestButtonContainer(context);
 
+        // =========================================================================
+        // [ДВУХОКОННЫЙ РЕЖИМ / SPLIT-SCREEN] Корректирующая смещение переменная для btnTest
+        // Базовый отступ в альбомном режиме = 6 dp; в двухоконном режиме уменьшаем на 10 dp.
+        // Меняйте splitWindowTestBtnOffsetDp при подборе точного положения кнопки «ТЕСТ».
+        // =========================================================================
+        int landscapeTestBtnMarginDp = 6;
+        int portraitTestBtnMarginDp = 26;
+        int splitWindowTestBtnOffsetDp = -10;
+        int effectiveTestBtnMarginDp = !isLandscape
+                ? portraitTestBtnMarginDp
+                : (isSplitWindow ? (landscapeTestBtnMarginDp + splitWindowTestBtnOffsetDp) : landscapeTestBtnMarginDp);
+
         int btnWidthPx = (int) (64 * dm.density);
         int btnHeightPx = (int) (64 * dm.density);
         FrameLayout.LayoutParams testBtnParams = new FrameLayout.LayoutParams(btnWidthPx, btnHeightPx);
         testBtnParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        testBtnParams.bottomMargin = (int) ((isLandscape ? 6 : 26) * dm.density);
+        testBtnParams.bottomMargin = (int) (effectiveTestBtnMarginDp * dm.density);
 
         v.btnTest.setLayoutParams(testBtnParams);
         v.rightPanel.addView(v.btnTest);
