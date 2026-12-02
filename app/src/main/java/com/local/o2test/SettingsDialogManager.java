@@ -12,8 +12,6 @@ import android.os.Looper;
 import android.text.Layout;
 import android.text.SpannableString;
 import android.text.style.AlignmentSpan;
-import android.view.Gravity;
-import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.widget.LinearLayout;
@@ -37,9 +35,6 @@ public class SettingsDialogManager {
         boolean isProfileAuthorized();
         String getActiveProfileName();
         void openProfilesManager();
-
-        default void onVideoRenderModeChanged(String mode, String label) {
-        }
     }
 
     private static SpannableString getCenteredTitle(String title) {
@@ -152,7 +147,6 @@ public class SettingsDialogManager {
     public static void showSettingsDialog(Context context, SharedPreferences prefs, SettingsCallback callback) {
         CharSequence[] menuItems = {
             "🎧    Аудио",
-            "📹    Видео",
             "💾    Резервирование"
         };
 
@@ -160,8 +154,6 @@ public class SettingsDialogManager {
             if (position == 0) {
                 showAudioSettingsDialog(context, prefs, callback);
             } else if (position == 1) {
-                showVideoSettingsDialog(context, prefs, callback);
-            } else if (position == 2) {
                 showBackupSettingsDialog(context, prefs, callback);
             }
         }, "Закрыть", null);
@@ -217,33 +209,7 @@ public class SettingsDialogManager {
     }
 
     /**
-     * Подменю Б: Режимы видео с запоминанием выбора
-     */
-    private static void showVideoSettingsDialog(Context context, SharedPreferences prefs, SettingsCallback callback) {
-        CharSequence[] videoModes = {
-            "Одиночный",
-            "Трансляция"
-        };
-
-        int currentVideoIndex = prefs.getInt("pref_video_index", 0);
-
-        showCustomMenuDialog(context, "Режим визуализации", videoModes, currentVideoIndex, position -> {
-            String modeStr = (position == 0) ? "single" : "broadcast";
-            prefs.edit().putString("video_render_mode", modeStr)
-                        .putInt("pref_video_index", position)
-                        .apply();
-            String label = (position == 0) ? "Одиночный" : "Трансляция";
-
-            if (callback != null) {
-                callback.onVideoRenderModeChanged(modeStr, label);
-                callback.onLog("[НАСТРОЙКИ] Режим видео изменен на: " + label);
-            }
-            Toast.makeText(context, "Режим видео: " + label, Toast.LENGTH_SHORT).show();
-        }, "Назад", () -> showSettingsDialog(context, prefs, callback));
-    }
-
-    /**
-     * Подменю В: Резервное копирование с проверкой папки Documents/O2Test
+     * Подменю Б: Резервное копирование с проверкой папки Documents/O2Test
      */
     private static void showBackupSettingsDialog(Context context, SharedPreferences prefs, SettingsCallback callback) {
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
