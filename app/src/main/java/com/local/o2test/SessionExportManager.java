@@ -375,7 +375,9 @@ public class SessionExportManager {
                                 snapshot.getDumpIndex(),
                                 snapshot.getBlockNumber(),
                                 snapshot.getPhim(),
-                                normalizedRatio
+                                normalizedRatio,
+                                snapshot.getCtp(),
+                                snapshot.getCtd()
                         );
                         if (entity.getBaevskySi() > 0) {
                             entityList.add(entity);
