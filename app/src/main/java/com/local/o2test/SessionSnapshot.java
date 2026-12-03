@@ -14,6 +14,8 @@ public class SessionSnapshot {
     private final float phim;
     private final float fmHz;
     private final String breathRatio;
+    private final double ctp;
+    private final double ctd;
 
     // Строгий конструктор без устаревшего globalUniqueIndex (опорное значение FM по умолчанию 0.1 Гц, режим "1/1")
     public SessionSnapshot(
@@ -40,7 +42,9 @@ public class SessionSnapshot {
                 blockNumber,
                 phim,
                 0.1f,
-                "1/1"
+                "1/1",
+                0.0,
+                0.0
         );
     }
 
@@ -70,11 +74,13 @@ public class SessionSnapshot {
                 blockNumber,
                 phim,
                 fmHz,
-                "1/1"
+                "1/1",
+                0.0,
+                0.0
         );
     }
 
-    // Полный конструктор с фиксацией соотношения фаз дыхательного цикла ("1/1", "1/2" или "--" для PSTI)
+    // Конструктор с фиксацией соотношения фаз дыхательного цикла ("1/1", "1/2" или "--" для PSTI)
     public SessionSnapshot(
             long timestamp,
             HrvCalculator.Metrics metrics,
@@ -89,6 +95,41 @@ public class SessionSnapshot {
             float fmHz,
             String breathRatio
     ) {
+        this(
+                timestamp,
+                metrics,
+                modulationSec,
+                isPstiPhase,
+                isMacroDump,
+                isMayerTestMode,
+                sliceIndex,
+                dumpIndex,
+                blockNumber,
+                phim,
+                fmHz,
+                breathRatio,
+                0.0,
+                0.0
+        );
+    }
+
+    // Полный конструктор с фиксацией динамических метрик общего тренда (CTp) и текущего темпа (CTd)
+    public SessionSnapshot(
+            long timestamp,
+            HrvCalculator.Metrics metrics,
+            float modulationSec,
+            boolean isPstiPhase,
+            boolean isMacroDump,
+            boolean isMayerTestMode,
+            int sliceIndex,
+            int dumpIndex,
+            int blockNumber,
+            float phim,
+            float fmHz,
+            String breathRatio,
+            double ctp,
+            double ctd
+    ) {
         this.timestamp = timestamp;
         this.metrics = metrics;
         this.modulationSec = modulationSec;
@@ -101,6 +142,8 @@ public class SessionSnapshot {
         this.phim = phim;
         this.fmHz = fmHz;
         this.breathRatio = normalizeBreathRatio(breathRatio, isPstiPhase, isMayerTestMode);
+        this.ctp = ctp;
+        this.ctd = ctd;
     }
 
     private static String normalizeBreathRatio(
@@ -203,6 +246,20 @@ public class SessionSnapshot {
      */
     public String getBreathRatio() {
         return breathRatio;
+    }
+
+    /**
+     * Значение общего тренда (CTp) со знаком
+     */
+    public double getCtp() {
+        return ctp;
+    }
+
+    /**
+     * Значение текущего темпа (CTd) со знаком
+     */
+    public double getCtd() {
+        return ctd;
     }
 
     /**
