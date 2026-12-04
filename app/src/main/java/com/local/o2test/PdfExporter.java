@@ -817,7 +817,6 @@ public class PdfExporter {
                 if (snapshotIdx < totalLogSnapshots) {
                     document.finishPage(pageN);
                 } else {
-                    // Раздел 7. Заключение по переоценке частоты после блока Хронология
                     drawFrequencyReevaluationConclusion(
                             document,
                             pageN,
