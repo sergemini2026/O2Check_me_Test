@@ -122,11 +122,12 @@ public class UiBuilder {
         public LinearLayout mainLayout;
         public TextView tvLiveMetrics;
         public TrendChartView chartView;
-        public TextView tvHrvMetrics;
+        public TextView tvHrvMetrics;           // Первая строка под графиком: RMSSD  pNN50  LF/HF  TP
+        public TextView tvCycleMetrics;         // Вторая строка под графиком: CTp/CTd  RtRt  IA
         public TextView tvStatusValue;
         public TextView tvPhimIndex;            // Индекс PhM над пейсером
         public TextView tvMayerFrequencyIndex;  // Индекс FM над пейсером
-        public TextView tvAttractorIndex;       // Индекс Аттрактора (IA), перенесенный в строку ВСР
+        public TextView tvAttractorIndex;       // Индекс Аттрактора (IA)
         public Button btnPreset1of1;          // Кнопка «1/1» над пейсером в его контейнере
         public Button btnPreset1of2;          // Кнопка «1/2» над пейсером в его контейнере
         public TestButtonContainer btnTest;     // Контейнер кнопки ТЕСТ внутри пейсера
@@ -198,32 +199,53 @@ public class UiBuilder {
         v.chartView.setLayoutParams(chartParams);
         v.mainLayout.addView(v.chartView);
 
+        // --- ДВУХСТРОЧНАЯ ПАНЕЛЬ МЕТРИК ПОД ГРАФИКОМ ---
+        LinearLayout metricsPanel = new LinearLayout(context);
+        metricsPanel.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams metricsPanelParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        metricsPanelParams.topMargin = (int) (4 * dm.density);
+        metricsPanel.setLayoutParams(metricsPanelParams);
+
+        // Строка 1: RMSSD  pNN50  LF/HF  TP
+        v.tvHrvMetrics = new TextView(context);
+        v.tvHrvMetrics.setTextSize(13.5f);
+        v.tvHrvMetrics.setTextColor(Color.WHITE);
+        v.tvHrvMetrics.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hrvLine1Params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hrvLine1Params.setMargins(0, 2, 0, 1);
+        v.tvHrvMetrics.setLayoutParams(hrvLine1Params);
+        v.tvHrvMetrics.setText("RMSSD: --  |  pNN50: --  |  LF/HF: --  |  TP: --");
+        metricsPanel.addView(v.tvHrvMetrics);
+
+        // Строка 2: CTp/CTd  RtRt  IA
+        v.tvCycleMetrics = new TextView(context);
+        v.tvCycleMetrics.setTextSize(13.5f);
+        v.tvCycleMetrics.setTextColor(Color.WHITE);
+        v.tvCycleMetrics.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hrvLine2Params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hrvLine2Params.setMargins(0, 1, 0, 2);
+        v.tvCycleMetrics.setLayoutParams(hrvLine2Params);
+        v.tvCycleMetrics.setText("CTp/CTd: --/--  |  RtRt: --  |  IA: --");
+        metricsPanel.addView(v.tvCycleMetrics);
+
+        v.mainLayout.addView(metricsPanel);
+
         // --- ОБЩИЙ НИЖНИЙ КОНТЕЙНЕР ---
         LinearLayout bottomRootLayout = new LinearLayout(context);
         bottomRootLayout.setOrientation(isLandscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         LinearLayout.LayoutParams bottomRootParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        bottomRootParams.topMargin = (int) (8 * dm.density);
+        bottomRootParams.topMargin = (int) (6 * dm.density);
         bottomRootLayout.setLayoutParams(bottomRootParams);
 
-        // --- БЛОК 1: ВЕРХНЯЯ ЧАСТЬ (ВСР, Статус, Меню) ---
+        // --- БЛОК 1: ВЕРХНЯЯ ЧАСТЬ (Статус, Меню) ---
         LinearLayout topControlBlock = new LinearLayout(context);
         topControlBlock.setOrientation(LinearLayout.VERTICAL);
         topControlBlock.setLayoutParams(new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-
-        // БЛОК ВСР
-        v.tvHrvMetrics = new TextView(context);
-        v.tvHrvMetrics.setTextSize(13);
-        v.tvHrvMetrics.setTextColor(Color.WHITE);
-        v.tvHrvMetrics.setGravity(Gravity.CENTER);
-
-        LinearLayout.LayoutParams hrvParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        hrvParams.setMargins(0, 4, 0, 2);
-        v.tvHrvMetrics.setLayoutParams(hrvParams);
-        v.tvHrvMetrics.setText("Профиль: Не выбран  |  RMSSD: --  |  pNN50: --  |  IA: --  |  LF/HF: --  |  TP: --");
-        topControlBlock.addView(v.tvHrvMetrics);
 
         // СТРОКА СТАТУСА
         v.tvStatusValue = new TextView(context);
@@ -484,9 +506,26 @@ public class UiBuilder {
         if (tvHrvMetrics != null) {
             tvHrvMetrics.setTextColor(Color.WHITE);
             String displayStr = String.format(Locale.US,
-                    "Профиль: %s  |  RMSSD: %s  |  pNN50: %s  |  IA: %s  |  LF/HF: %s  |  TP: %s",
-                    profileName, rmssd, pnn50, iaStr, lfHfStr, tp);
+                    "RMSSD: %s  |  pNN50: %s  |  LF/HF: %s  |  TP: %s",
+                    rmssd, pnn50, lfHfStr, tp);
             tvHrvMetrics.setText(displayStr);
+        }
+    }
+
+    public static void updateTwoLineMetrics(TextView tvLine1, TextView tvLine2,
+                                            String rmssd, String pnn50, String lfHf, String tp,
+                                            String ctPair, String rtRt, String ia) {
+        if (tvLine1 != null) {
+            tvLine1.setTextColor(Color.WHITE);
+            tvLine1.setText(String.format(Locale.US,
+                    "RMSSD: %s  |  pNN50: %s  |  LF/HF: %s  |  TP: %s",
+                    rmssd, pnn50, lfHf, tp));
+        }
+        if (tvLine2 != null) {
+            tvLine2.setTextColor(Color.WHITE);
+            tvLine2.setText(String.format(Locale.US,
+                    "CTp/CTd: %s  |  RtRt: %s  |  IA: %s",
+                    ctPair, rtRt, ia));
         }
     }
 
