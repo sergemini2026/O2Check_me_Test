@@ -35,5 +35,8 @@ data class SessionEntity @JvmOverloads constructor(
     val pstiScore: Double = 0.0,         // Интегральный балл следовой когерентности (0-100%)
     val pstiRmssdRatio: Double = 0.0,    // Коэффициент удержания RMSSD в свободном окне
     val baselineLfHf: Double = 0.0,      // Базовый вегетативный баланс по первым 100 интервалам
-    val cycleLfHfValues: String = ""     // Массив значений LF/HF по тестовым окнам (через запятую)
+    val cycleLfHfValues: String = "",    // Массив значений LF/HF по тестовым окнам (через запятую)
+    val rtRt: Double = 0.0,              // Retention Rate (% микросрезов с |ema| >= 0.05)
+    val avgEma: Double = 0.0,            // Сводная средняя EMA за сессию
+    val retentionSign: String = ""       // Знак преобладающего сдвига ("+" / "-" / "")
 )
