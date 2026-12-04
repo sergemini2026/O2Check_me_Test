@@ -84,8 +84,9 @@ public class HrvForegroundService extends Service {
     private float lastMicroContourPhase = 0.0f;
     private boolean hasMicroContourBaseline = false;
     private int contourCompletedFullCycles = 0;
-    private double currentCycleEma = 0.0;
-    private double previousCycleDeviation = 0.0;
+    private volatile double currentTrendDelta = 0.0;
+    private volatile double currentCycleEma = 0.0;
+    private volatile double previousCycleDeviation = 0.0;
     private boolean hasPreviousCycleDeviation = false;
     private final List<Double> currentMacroDumpEmaList = Collections.synchronizedList(new ArrayList<>());
     private final List<Double> sessionEmaSeries = Collections.synchronizedList(new ArrayList<>());
@@ -274,6 +275,18 @@ public class HrvForegroundService extends Service {
         synchronized (macroRrBuffer) {
             return macroRrBuffer.size();
         }
+    }
+
+    public double getCurrentTrendDelta() {
+        return currentTrendDelta;
+    }
+
+    public double getCurrentDeviation() {
+        return previousCycleDeviation;
+    }
+
+    public double getCurrentCycleEma() {
+        return currentCycleEma;
     }
 
     public List<Double> getSessionEmaSeries() {
@@ -493,6 +506,7 @@ public class HrvForegroundService extends Service {
         lastMicroContourPhase = startPhase;
         hasMicroContourBaseline = true;
         contourCompletedFullCycles = 0;
+        currentTrendDelta = 0.0;
         currentCycleEma = 0.0;
         previousCycleDeviation = 0.0;
         hasPreviousCycleDeviation = false;
@@ -1086,6 +1100,7 @@ public class HrvForegroundService extends Service {
                 double currentDeviation = HrvCalculator.calculateCycleDeviation(nFact, nExp);
                 double trendDelta = hasPreviousCycleDeviation ? (currentDeviation - previousCycleDeviation) : 0.0;
 
+                currentTrendDelta = trendDelta;
                 previousCycleDeviation = currentDeviation;
                 hasPreviousCycleDeviation = true;
 
