@@ -34,7 +34,8 @@ data class HrvSnapshotEntity(
     val phim: Float,                        // Мгновенная фаза Майера
     val breathRatio: String = "1/1",        // Соотношение вдох/выдох ("1/1", "1/2" или "--" для PSTI)
     val ctp: Double = 0.0,                  // Общий тренд (CTp)
-    val ctd: Double = 0.0                   // Текущий темп (CTd)
+    val ctd: Double = 0.0,                  // Текущий темп (CTd)
+    val ema: Double = 0.0                   // Сглаженное отклонение k_n - 1.0 (EMA)
 ) {
     constructor(
         timestamp: Long,
@@ -60,7 +61,8 @@ data class HrvSnapshotEntity(
         phim = phim,
         breathRatio = "1/1",
         ctp = 0.0,
-        ctd = 0.0
+        ctd = 0.0,
+        ema = 0.0
     )
 
     constructor(
@@ -88,7 +90,8 @@ data class HrvSnapshotEntity(
         phim = phim,
         breathRatio = breathRatio,
         ctp = 0.0,
-        ctd = 0.0
+        ctd = 0.0,
+        ema = 0.0
     )
 
     constructor(
@@ -105,6 +108,38 @@ data class HrvSnapshotEntity(
         breathRatio: String,
         ctp: Double,
         ctd: Double
+    ) : this(
+        timestamp = timestamp,
+        m = m,
+        modulationSec = modulationSec,
+        isPstiPhase = isPstiPhase,
+        isMacroDump = isMacroDump,
+        isMayerTestMode = isMayerTestMode,
+        sliceIndex = sliceIndex,
+        dumpIndex = dumpIndex,
+        blockNumber = blockNumber,
+        phim = phim,
+        breathRatio = breathRatio,
+        ctp = ctp,
+        ctd = ctd,
+        ema = 0.0
+    )
+
+    constructor(
+        timestamp: Long,
+        m: HrvCalculator.Metrics,
+        modulationSec: Float,
+        isPstiPhase: Boolean,
+        isMacroDump: Boolean,
+        isMayerTestMode: Boolean,
+        sliceIndex: Int,
+        dumpIndex: Int,
+        blockNumber: Int,
+        phim: Float,
+        breathRatio: String,
+        ctp: Double,
+        ctd: Double,
+        ema: Double
     ) : this(
         timestamp = timestamp,
         rmssd = m.rmssd,
@@ -132,7 +167,8 @@ data class HrvSnapshotEntity(
         phim = phim,
         breathRatio = normalizeBreathRatio(breathRatio, isPstiPhase, isMayerTestMode),
         ctp = ctp,
-        ctd = ctd
+        ctd = ctd,
+        ema = ema
     )
 
     companion object {
