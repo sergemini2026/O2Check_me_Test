@@ -306,10 +306,19 @@ public class SessionExportManager {
         if (activeProfileId == -1L) return;
 
         final List<SessionSnapshot> capturedSnapshots;
+        final List<Double> serviceEmaSeries;
+        final double serviceRetentionRatePct;
+        final double serviceAvgEma;
         if (isBound && hrvService != null) {
             capturedSnapshots = hrvService.flushSnapshotBuffer();
+            serviceEmaSeries = hrvService.getSessionEmaSeries();
+            serviceRetentionRatePct = hrvService.getCurrentSessionRetentionRatePct();
+            serviceAvgEma = hrvService.getCurrentSessionAvgEma();
         } else {
             capturedSnapshots = new ArrayList<>();
+            serviceEmaSeries = new ArrayList<>();
+            serviceRetentionRatePct = 0.0;
+            serviceAvgEma = 0.0;
         }
 
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
@@ -333,28 +342,8 @@ public class SessionExportManager {
                 ProfileEntity profile = db.profileDao().getProfileSync(activeProfileId);
                 final float profileFm = (profile != null && profile.getFm() > 0f) ? profile.getFm() : 0.1f;
 
-                SessionEntity session = new SessionEntity(
-                        0,
-                        activeProfileId,
-                        workoutMode,
-                        sessionStartTime,
-                        endTime,
-                        currentPolarHr > 0 ? currentPolarHr : 75,
-                        currentSpo2 > 0 ? currentSpo2 : 98,
-                        45.0,
-                        50.0,
-                        1.2,
-                        35.0,
-                        "",
-                        csvPath,
-                        lastPstiScore,
-                        lastPstiLfHfRatio,
-                        baselineLfHf,
-                        cycleLfHfValues
-                );
-                long sessionId = db.sessionDao().insertSessionSync(session);
-
                 List<HrvSnapshotEntity> entityList = new ArrayList<>();
+                List<Double> collectedEmaValues = new ArrayList<>();
                 int dumpSnapshotsCount = 0;
 
                 if (!capturedSnapshots.isEmpty()) {
@@ -377,10 +366,14 @@ public class SessionExportManager {
                                 snapshot.getPhim(),
                                 normalizedRatio,
                                 snapshot.getCtp(),
-                                snapshot.getCtd()
+                                snapshot.getCtd(),
+                                snapshot.getEma()
                         );
                         if (entity.getBaevskySi() > 0) {
                             entityList.add(entity);
+                            if (!snapshot.isMacroDump()) {
+                                collectedEmaValues.add(snapshot.getEma());
+                            }
                             if (snapshot.isMacroDump()) {
                                 dumpSnapshotsCount++;
                             }
@@ -399,6 +392,39 @@ public class SessionExportManager {
                         }
                     }
                 }
+
+                List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
+                double finalRtRt = (!serviceEmaSeries.isEmpty())
+                        ? serviceRetentionRatePct
+                        : HrvCalculator.calculateRetentionRatePct(effectiveEmaSeries, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+                double finalAvgEma = (!serviceEmaSeries.isEmpty())
+                        ? serviceAvgEma
+                        : calculateMeanEma(effectiveEmaSeries);
+                String finalRetentionSign = resolveRetentionSign(finalAvgEma);
+
+                SessionEntity session = new SessionEntity(
+                        0L,
+                        activeProfileId,
+                        workoutMode,
+                        sessionStartTime,
+                        endTime,
+                        currentPolarHr > 0 ? currentPolarHr : 75,
+                        currentSpo2 > 0 ? currentSpo2 : 98,
+                        45.0,
+                        50.0,
+                        1.2,
+                        35.0,
+                        "",
+                        csvPath,
+                        lastPstiScore,
+                        lastPstiLfHfRatio,
+                        baselineLfHf,
+                        cycleLfHfValues,
+                        finalRtRt,
+                        finalAvgEma,
+                        finalRetentionSign
+                );
+                long sessionId = db.sessionDao().insertSessionSync(session);
 
                 List<HrvSnapshotEntity> reportSnapshots = db.hrvSnapshotDao().getOrderedSnapshotsForReport(sessionStartTime, endTime);
                 if (reportSnapshots == null || reportSnapshots.isEmpty()) {
@@ -521,6 +547,26 @@ public class SessionExportManager {
                 }
             }
         });
+    }
+
+    private static double calculateMeanEma(List<Double> values) {
+        if (values == null || values.isEmpty()) return 0.0;
+        double sum = 0.0;
+        int count = 0;
+        for (Double v : values) {
+            if (v != null && !Double.isNaN(v) && !Double.isInfinite(v)) {
+                sum += v;
+                count++;
+            }
+        }
+        return count > 0 ? sum / count : 0.0;
+    }
+
+    private static String resolveRetentionSign(double avgEma) {
+        if (Double.isNaN(avgEma) || Double.isInfinite(avgEma) || Math.abs(avgEma) < 1e-6) {
+            return "";
+        }
+        return avgEma > 0.0 ? "+" : "-";
     }
 
     /**
