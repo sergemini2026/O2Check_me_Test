@@ -79,6 +79,17 @@ public class HrvForegroundService extends Service {
     private int rsaCycleChunkCount = 0;
     private volatile float latestCyclePhase = 0.0f;
 
+    // Состояние фазового контура сервиса (N_fact, N_exp, IA, CTp/CTd, EMA, локальный сброс на макродампе и сквозной ряд сессии)
+    private long lastMicroSliceTimestampMs = 0L;
+    private float lastMicroContourPhase = 0.0f;
+    private boolean hasMicroContourBaseline = false;
+    private int contourCompletedFullCycles = 0;
+    private double currentCycleEma = 0.0;
+    private double previousCycleDeviation = 0.0;
+    private boolean hasPreviousCycleDeviation = false;
+    private final List<Double> currentMacroDumpEmaList = Collections.synchronizedList(new ArrayList<>());
+    private final List<Double> sessionEmaSeries = Collections.synchronizedList(new ArrayList<>());
+
     // --- МАКРО-СЛОЙ И СЧЕТЧИКИ ИНДЕКСОВ ---
     private static final int TARGET_MACRO_RR_COUNT = 300;
     private final List<Integer> macroRrBuffer = Collections.synchronizedList(new ArrayList<>());
@@ -265,6 +276,31 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    public List<Double> getSessionEmaSeries() {
+        synchronized (sessionEmaSeries) {
+            return new ArrayList<>(sessionEmaSeries);
+        }
+    }
+
+    public double getCurrentSessionRetentionRatePct() {
+        return HrvCalculator.calculateRetentionRatePct(getSessionEmaSeries(), HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+    }
+
+    public double getCurrentSessionAvgEma() {
+        synchronized (sessionEmaSeries) {
+            if (sessionEmaSeries.isEmpty()) return 0.0;
+            double sum = 0.0;
+            int count = 0;
+            for (Double val : sessionEmaSeries) {
+                if (val != null && !Double.isNaN(val) && !Double.isInfinite(val)) {
+                    sum += val;
+                    count++;
+                }
+            }
+            return count > 0 ? sum / count : 0.0;
+        }
+    }
+
     public void setPresetPattern(int targetX) {
         this.trainingTargetX = Math.max(1, targetX);
         if (DEBUG) {
@@ -375,6 +411,7 @@ public class HrvForegroundService extends Service {
         });
 
         serviceMasterClock = new MasterClock(phase -> {
+            updateContourPhaseTracking(phase);
             if (serviceAudioEngine != null) {
                 serviceAudioEngine.updatePhase(phase);
             }
@@ -413,6 +450,57 @@ public class HrvForegroundService extends Service {
         if (serviceAudioEngine != null) {
             serviceAudioEngine.stop();
             serviceAudioEngine = null;
+        }
+    }
+
+    private float normalizePhase01(float rawPhase) {
+        if (Float.isNaN(rawPhase) || Float.isInfinite(rawPhase)) {
+            return 0.0f;
+        }
+        float p = rawPhase % 1.0f;
+        if (p < 0.0f) {
+            p += 1.0f;
+        }
+        return p % 1.0f;
+    }
+
+    private float getServiceContourPhase() {
+        MasterClock clock = serviceMasterClock;
+        if (clock != null && clock.isRunning()) {
+            return normalizePhase01(clock.getCurrentPhaseValue());
+        }
+        return normalizePhase01(latestCyclePhase);
+    }
+
+    private void updateContourPhaseTracking(float phase) {
+        float norm = normalizePhase01(phase);
+        if (hasMicroContourBaseline) {
+            float prev = normalizePhase01(lastMicroContourPhase);
+            // Фиксируем пересечение нулевой границы контура (переход в новый оборот фазы)
+            if (prev - norm > 0.5f) {
+                contourCompletedFullCycles++;
+            }
+        }
+        lastMicroContourPhase = norm;
+        latestCyclePhase = norm;
+        hasMicroContourBaseline = true;
+    }
+
+    private void resetCycleMetricsState() {
+        long now = System.currentTimeMillis();
+        float startPhase = getServiceContourPhase();
+        lastMicroSliceTimestampMs = now;
+        lastMicroContourPhase = startPhase;
+        hasMicroContourBaseline = true;
+        contourCompletedFullCycles = 0;
+        currentCycleEma = 0.0;
+        previousCycleDeviation = 0.0;
+        hasPreviousCycleDeviation = false;
+        synchronized (currentMacroDumpEmaList) {
+            currentMacroDumpEmaList.clear();
+        }
+        synchronized (sessionEmaSeries) {
+            sessionEmaSeries.clear();
         }
     }
 
@@ -477,7 +565,10 @@ public class HrvForegroundService extends Service {
             serviceMasterClock.setBaseDurationMs(this.currentModulationPeriodMs);
         }
 
-        currentDumpStartTime = System.currentTimeMillis();
+        long now = System.currentTimeMillis();
+        currentDumpStartTime = now;
+        resetCycleMetricsState();
+        lastMicroSliceTimestampMs = now;
 
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
@@ -505,6 +596,9 @@ public class HrvForegroundService extends Service {
         }
         synchronized (macroHrWindow) {
             macroHrWindow.clear();
+        }
+        synchronized (currentMacroDumpEmaList) {
+            currentMacroDumpEmaList.clear();
         }
         synchronized (trainingMicroSliceLfHfList) {
             trainingMicroSliceLfHfList.clear();
@@ -761,9 +855,28 @@ public class HrvForegroundService extends Service {
                 boolean snapshotTestMode = isMayerTestMode;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(wasPstiPhase, snapshotTestMode);
 
-                float macroPhase = latestCyclePhase;
+                float macroPhase = getServiceContourPhase();
                 float currentModulationSec = currentModulationPeriodMs / 1000.0f;
                 float snapshotFmHz = currentSessionFmHz;
+
+                // Усреднённая EMA по микросрезам завершённого макродампа
+                double macroAvgEma = 0.0;
+                synchronized (currentMacroDumpEmaList) {
+                    if (!currentMacroDumpEmaList.isEmpty()) {
+                        double sumEma = 0.0;
+                        int validCount = 0;
+                        for (Double val : currentMacroDumpEmaList) {
+                            if (val != null && !Double.isNaN(val) && !Double.isInfinite(val)) {
+                                sumEma += val;
+                                validCount++;
+                            }
+                        }
+                        if (validCount > 0) {
+                            macroAvgEma = sumEma / validCount;
+                        }
+                        currentMacroDumpEmaList.clear();
+                    }
+                }
 
                 // Точный момент завершения макро-дампа (мастер-таймлайн Room)
                 long dumpEndTime = System.currentTimeMillis();
@@ -781,7 +894,10 @@ public class HrvForegroundService extends Service {
                         completedBlockNumber,
                         macroPhase,
                         snapshotFmHz,
-                        snapshotBreathRatio
+                        snapshotBreathRatio,
+                        previousCycleDeviation,
+                        currentCycleEma,
+                        macroAvgEma
                 );
 
                 synchronized (snapshotBuffer) {
@@ -817,8 +933,8 @@ public class HrvForegroundService extends Service {
                 }
 
                 if (DEBUG) {
-                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Тест Майера: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза Майера (цикл): %.2f | FM: %.4f Hz | Ratio: %s",
-                            dumpCounter, wasPstiPhase, snapshotTestMode, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotFmHz, snapshotBreathRatio));
+                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Тест Майера: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза Майера (цикл): %.2f | FM: %.4f Hz | Ratio: %s | MacroAvgEMA: %.4f",
+                            dumpCounter, wasPstiPhase, snapshotTestMode, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotFmHz, snapshotBreathRatio, macroAvgEma));
                 }
 
                 if (callback != null) {
@@ -951,12 +1067,52 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
-                float phim = latestCyclePhase;
+                long sliceTimestampMs = System.currentTimeMillis();
+                float endContourPhase = getServiceContourPhase();
+
+                if (!hasMicroContourBaseline) {
+                    lastMicroSliceTimestampMs = sliceTimestampMs;
+                    lastMicroContourPhase = endContourPhase;
+                    hasMicroContourBaseline = true;
+                }
+
+                float startContourPhase = normalizePhase01(lastMicroContourPhase);
+                long windowDurationMs = Math.max(0L, sliceTimestampMs - lastMicroSliceTimestampMs);
+                int fullCycles = Math.max(0, contourCompletedFullCycles);
+
+                double nExp = HrvCalculator.calculateExpectedCycles(windowDurationMs, currentModulationPeriodMs);
+                double nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCycles);
+                double cycleIaPct = HrvCalculator.calculateCycleAttractorIndexPercent(nFact, nExp);
+                double currentDeviation = HrvCalculator.calculateCycleDeviation(nFact, nExp);
+                double trendDelta = hasPreviousCycleDeviation ? (currentDeviation - previousCycleDeviation) : 0.0;
+
+                previousCycleDeviation = currentDeviation;
+                hasPreviousCycleDeviation = true;
+
+                currentCycleEma = HrvCalculator.updateCycleEma(
+                        currentCycleEma,
+                        nFact,
+                        nExp,
+                        HrvCalculator.DEFAULT_CYCLE_EMA_ALPHA
+                );
+
+                synchronized (currentMacroDumpEmaList) {
+                    currentMacroDumpEmaList.add(currentCycleEma);
+                }
+                synchronized (sessionEmaSeries) {
+                    sessionEmaSeries.add(currentCycleEma);
+                }
+
+                lastMicroSliceTimestampMs = sliceTimestampMs;
+                lastMicroContourPhase = endContourPhase;
+                contourCompletedFullCycles = 0;
+
+                float phim = endContourPhase;
                 float snapshotFmHz = currentSessionFmHz;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(isPostiTraceActive, isMayerTestMode);
 
                 SessionSnapshot snapshot = new SessionSnapshot(
-                        System.currentTimeMillis(),
+                        sliceTimestampMs,
                         metrics,
                         currentModulationSec,
                         isPostiTraceActive,
@@ -967,10 +1123,19 @@ public class HrvForegroundService extends Service {
                         activeBlockNum,
                         phim,
                         snapshotFmHz,
-                        snapshotBreathRatio
+                        snapshotBreathRatio,
+                        trendDelta,
+                        currentDeviation,
+                        currentCycleEma
                 );
                 synchronized (snapshotBuffer) {
                     snapshotBuffer.add(snapshot);
+                }
+
+                if (DEBUG) {
+                    Log.d(TAG, String.format(Locale.US,
+                            "[CYCLE_SLICE] #%d (Dump #%d) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
+                            sliceCounter, dumpCounter, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
                 }
 
                 if (callback != null) {
