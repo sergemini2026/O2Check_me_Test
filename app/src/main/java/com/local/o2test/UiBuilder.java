@@ -214,7 +214,7 @@ public class UiBuilder {
 
         // БЛОК ВСР
         v.tvHrvMetrics = new TextView(context);
-        v.tvHrvMetrics.setTextSize(14);
+        v.tvHrvMetrics.setTextSize(13);
         v.tvHrvMetrics.setTextColor(Color.WHITE);
         v.tvHrvMetrics.setGravity(Gravity.CENTER);
 
