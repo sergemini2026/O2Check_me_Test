@@ -10,6 +10,9 @@ public class HrvCalculator {
     private static final double MACHINE_RHYTHM_MAX_ARTIFACT_PCT = 2.0;
     private static final double MACHINE_RHYTHM_SI_CAP = 2500.0;
 
+    public static final double DEFAULT_CYCLE_EMA_ALPHA = 0.25;
+    public static final double DEFAULT_RETENTION_THRESHOLD = 0.05;
+
     public static class Metrics {
         public final double rmssd;
         public final double sdnn;
@@ -83,6 +86,109 @@ public class HrvCalculator {
             this.pstiRmssdRatio = pstiRmssdRatio;
             this.isValid = isValid;
         }
+    }
+
+    /**
+     * Расчёт фактического числа дыхательных циклов N_fact по фазам [0.0..1.0) фазового контура:
+     * учитывает полные закрытые циклы и дробный остаток при переходе от startPhase к endPhase.
+     */
+    public static double calculateFactCyclesFromPhase(float startPhase, float endPhase, int completedFullCycles) {
+        if (Float.isNaN(startPhase) || Float.isInfinite(startPhase)
+                || Float.isNaN(endPhase) || Float.isInfinite(endPhase)) {
+            return Math.max(0, completedFullCycles);
+        }
+
+        double s = startPhase % 1.0;
+        if (s < 0.0) s += 1.0;
+
+        double e = endPhase % 1.0;
+        if (e < 0.0) e += 1.0;
+
+        int full = Math.max(0, completedFullCycles);
+        double fractional = e - s;
+        if (fractional < 0.0) {
+            fractional += 1.0;
+        }
+
+        return full + fractional;
+    }
+
+    /**
+     * Расчёт ожидаемого числа циклов N_exp по фактической длительности окна (мс) и периоду модуляции T_mod (мс).
+     */
+    public static double calculateExpectedCycles(long windowDurationMs, long modulationPeriodMs) {
+        if (windowDurationMs <= 0L || modulationPeriodMs <= 0L) {
+            return 0.0;
+        }
+        return (double) windowDurationMs / (double) modulationPeriodMs;
+    }
+
+    /**
+     * Новый Индекс Аттрактора (IA, %) по отношению k = N_fact / N_exp в коридоре [0 .. 2]:
+     * k = 1.0 -> 100%, k = 0.0 или k = 2.0 -> 0%.
+     * При выходе k за [0 .. 2] или при некорректных входных данных возвращает 0.0% без разрыва ряда.
+     */
+    public static double calculateCycleAttractorIndexPercent(double nFact, double nExp) {
+        if (nExp <= 0.0 || Double.isNaN(nFact) || Double.isInfinite(nFact)
+                || Double.isNaN(nExp) || Double.isInfinite(nExp)) {
+            return 0.0;
+        }
+        double k = nFact / nExp;
+        if (k < 0.0 || k > 2.0 || Double.isNaN(k) || Double.isInfinite(k)) {
+            return 0.0;
+        }
+        double score = (1.0 - Math.abs(k - 1.0)) * 100.0;
+        return Math.max(0.0, Math.min(100.0, score));
+    }
+
+    /**
+     * Вычисляет текущее отклонение e_n = (N_fact / N_exp) - 1.0 от точки точного совпадения k = 1.0.
+     */
+    public static double calculateCycleDeviation(double nFact, double nExp) {
+        if (nExp <= 0.0 || Double.isNaN(nFact) || Double.isInfinite(nFact)
+                || Double.isNaN(nExp) || Double.isInfinite(nExp)) {
+            return 0.0;
+        }
+        return (nFact / nExp) - 1.0;
+    }
+
+    /**
+     * Обновляет экспоненциальное скользящее среднее EMA по отклонению e_n = k_n - 1.0 с коэффициентом alpha.
+     */
+    public static double updateCycleEma(double prevEma, double nFact, double nExp, double alpha) {
+        double safePrev = (Double.isNaN(prevEma) || Double.isInfinite(prevEma)) ? 0.0 : prevEma;
+        if (nExp <= 0.0 || Double.isNaN(nFact) || Double.isInfinite(nFact)
+                || Double.isNaN(nExp) || Double.isInfinite(nExp)) {
+            return safePrev;
+        }
+        double safeAlpha = Math.max(0.0, Math.min(1.0, alpha));
+        double eN = (nFact / nExp) - 1.0;
+        return safeAlpha * eN + (1.0 - safeAlpha) * safePrev;
+    }
+
+    /**
+     * Вычисляет Retention Rate (RtRt, %) — долю микросрезов, где |ema| >= threshold.
+     */
+    public static double calculateRetentionRatePct(List<Double> emaSeries, double threshold) {
+        if (emaSeries == null || emaSeries.isEmpty()) {
+            return 0.0;
+        }
+        double safeThreshold = Math.max(0.0, threshold);
+        int retainedCount = 0;
+        int validCount = 0;
+        for (Double val : emaSeries) {
+            if (val == null || Double.isNaN(val) || Double.isInfinite(val)) {
+                continue;
+            }
+            validCount++;
+            if (Math.abs(val) >= safeThreshold) {
+                retainedCount++;
+            }
+        }
+        if (validCount == 0) {
+            return 0.0;
+        }
+        return (retainedCount * 100.0) / validCount;
     }
 
     /**
