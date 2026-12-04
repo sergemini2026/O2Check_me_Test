@@ -209,7 +209,7 @@ public class UiBuilder {
 
         // Строка 1: RMSSD  pNN50  LF/HF  TP
         v.tvHrvMetrics = new TextView(context);
-        v.tvHrvMetrics.setTextSize(13.5f);
+        v.tvHrvMetrics.setTextSize(12f);
         v.tvHrvMetrics.setTextColor(Color.WHITE);
         v.tvHrvMetrics.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hrvLine1Params = new LinearLayout.LayoutParams(
@@ -221,7 +221,7 @@ public class UiBuilder {
 
         // Строка 2: CTp/CTd  RtRt  IA
         v.tvCycleMetrics = new TextView(context);
-        v.tvCycleMetrics.setTextSize(13.5f);
+        v.tvCycleMetrics.setTextSize(12f);
         v.tvCycleMetrics.setTextColor(Color.WHITE);
         v.tvCycleMetrics.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams hrvLine2Params = new LinearLayout.LayoutParams(
@@ -250,7 +250,7 @@ public class UiBuilder {
         // СТРОКА СТАТУСА
         v.tvStatusValue = new TextView(context);
         v.tvStatusValue.setText("");
-        v.tvStatusValue.setTextSize(13);
+        v.tvStatusValue.setTextSize(12);
         v.tvStatusValue.setTextColor(PACER_RIM_ORANGE_COLOR);
         v.tvStatusValue.setGravity(Gravity.CENTER);
 
