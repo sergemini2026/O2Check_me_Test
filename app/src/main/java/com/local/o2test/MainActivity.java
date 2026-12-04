@@ -137,14 +137,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private Thread udpDiscoveryThread;
     private DatagramSocket udpDiscoverySocket;
 
-    // Поля-кэши для сохранения состояния метрик при повороте экрана
+    // Поля-кэши для сохранения состояния метрик при повороте экрана и двухстрочной панели
     private String cachedRmssd = "--";
     private String cachedPnn50 = "--";
     private String cachedLfHf = "--";
     private String cachedTp = "--";
     private String cachedIa = "--";
+    private String cachedCtPair = "--/--";
+    private String cachedRtRt = "--";
     private String cachedPhim = "--";
     private String cachedFm = "--";
+
+    private double lastCtpNumeric = Double.NaN;
+    private double lastCtdNumeric = Double.NaN;
+    private double lastRtRtNumeric = Double.NaN;
+    private String lastSessionSummaryText = "";
 
     private int currentSpo2 = 0;
     private float currentPi = 0.0f;
@@ -209,6 +216,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.pacerView.setBreathRatio(currentBreathRatio);
             }
 
+            syncCycleMetricsFromService();
+            refreshTwoLineMetricsUi();
             updateRightPanelStatus();
             updatePacerPeriodRegulatorState();
             updateMayerTestButtonAvailability();
@@ -281,6 +290,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         @Override
         public void onExitRequested() {
+            captureSessionEndSummary();
             isSessionUdpActive = false;
             stopUdpBroadcastLoop();
             currentBroadcastPhase = 0f;
@@ -462,6 +472,104 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
+     * Динамический расчёт RtRt (%) по накопленной серии EMA в HrvForegroundService.
+     */
+    private double computeDynamicRtRtPct(double fallbackEma) {
+        if (isBound && hrvService != null) {
+            List<Double> emaSeries = hrvService.getSessionEmaSeries();
+            if (emaSeries != null && !emaSeries.isEmpty()) {
+                return HrvCalculator.calculateRetentionRatePct(emaSeries, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+            }
+        }
+        if (!Double.isNaN(fallbackEma) && !Double.isInfinite(fallbackEma)) {
+            List<Double> single = new ArrayList<>();
+            single.add(fallbackEma);
+            return HrvCalculator.calculateRetentionRatePct(single, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+        }
+        return Double.NaN;
+    }
+
+    /**
+     * Синхронизация CTp/CTd и динамического RtRt из активного сервиса.
+     */
+    private void syncCycleMetricsFromService() {
+        if (!isBound || hrvService == null) {
+            return;
+        }
+        double ctp = hrvService.getCurrentTrendDelta();
+        double ctd = hrvService.getCurrentDeviation();
+        double currentEma = hrvService.getCurrentCycleEma();
+
+        boolean hasCtp = !Double.isNaN(ctp) && !Double.isInfinite(ctp);
+        boolean hasCtd = !Double.isNaN(ctd) && !Double.isInfinite(ctd);
+        if (hasCtp) {
+            lastCtpNumeric = ctp;
+        }
+        if (hasCtd) {
+            lastCtdNumeric = ctd;
+        }
+        if (hasCtp && hasCtd) {
+            cachedCtPair = String.format(Locale.US, "%+.3f/%+.3f", ctp, ctd);
+        } else if (hasCtp) {
+            cachedCtPair = String.format(Locale.US, "%+.3f/--", ctp);
+        } else if (hasCtd) {
+            cachedCtPair = String.format(Locale.US, "--/%+.3f", ctd);
+        }
+
+        double rtRtPct = computeDynamicRtRtPct(currentEma);
+        if (!Double.isNaN(rtRtPct) && !Double.isInfinite(rtRtPct)) {
+            lastRtRtNumeric = rtRtPct;
+            cachedRtRt = String.format(Locale.US, "%.1f%%", rtRtPct);
+        }
+    }
+
+    /**
+     * Перерисовка двухстрочной панели метрик под графиком.
+     */
+    private void refreshTwoLineMetricsUi() {
+        if (ui == null) return;
+        String iaFormatted = formatIaForHrvLine(cachedIa);
+        UiBuilder.updateTwoLineMetrics(
+                ui.tvHrvMetrics,
+                ui.tvCycleMetrics,
+                cachedRmssd,
+                cachedPnn50,
+                cachedLfHf,
+                cachedTp,
+                cachedCtPair,
+                cachedRtRt,
+                iaFormatted
+        );
+    }
+
+    /**
+     * Формирование итоговой текстовой сводки сессии перед остановкой/завершением.
+     */
+    private void captureSessionEndSummary() {
+        syncCycleMetricsFromService();
+        double avgEma = (isBound && hrvService != null) ? hrvService.getCurrentSessionAvgEma() : 0.0;
+        lastSessionSummaryText = String.format(Locale.US,
+                "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
+                activeProfileName,
+                currentWorkoutMode,
+                sessionDumpCount,
+                cachedRmssd,
+                cachedPnn50,
+                cachedLfHf,
+                cachedTp,
+                cachedCtPair,
+                cachedRtRt,
+                avgEma,
+                formatIaForHrvLine(cachedIa),
+                lastPstiScore
+        );
+    }
+
+    public String getLastSessionSummaryText() {
+        return lastSessionSummaryText;
+    }
+
+    /**
      * Единое правило доступности регулятора периода на циферблате пейсера:
      * разблокирован ТОЛЬКО во время активной записи сессии, вне фазы PSTI, начиная со 2-го дампа.
      * Во всех остальных случаях (до старта, после остановки, на 1-м дампе, в фазе PSTI) — заблокирован.
@@ -595,6 +703,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         setInterfaceAuthorizedState(false);
         updateMetricsDisplay("--", "--", "--", "--");
         updateAttractorIndexDisplay("--");
+        refreshTwoLineMetricsUi();
         updatePhimIndexDisplay("--");
         updateMayerFrequencyIndexDisplay("--");
         updateRightPanelStatus();
@@ -712,8 +821,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     currentLfHfDisplayStr = updatedLfHfStr;
 
                     runOnUiThread(() -> {
-                        updateAttractorIndexDisplay(updatedIaStr);
-                        updateMetricsDisplay(cachedRmssd, cachedPnn50, updatedLfHfStr, updatedTpStr);
+                        cachedIa = updatedIaStr;
+                        cachedLfHf = updatedLfHfStr;
+                        cachedTp = updatedTpStr;
+                        if (ui != null && ui.tvAttractorIndex != null) {
+                            ui.tvAttractorIndex.setText(String.format(Locale.US, "IA:[%s]%%", updatedIaStr));
+                        }
+                        syncCycleMetricsFromService();
+                        refreshTwoLineMetricsUi();
                     });
                     if (isSessionUdpActive) {
                         sendUdpTelemetryPacketNow();
@@ -740,6 +855,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     if (isBound && hrvService != null && isRecording) {
                         hrvService.adjustServicePhase(correctionDelta);
                     }
+                    syncCycleMetricsFromService();
+                    refreshTwoLineMetricsUi();
                 });
                 if (isSessionUdpActive) {
                     sendUdpTelemetryPacketNow();
@@ -907,8 +1024,16 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                     final String finalLfHfStr = dumpLfHfStr;
                     runOnUiThread(() -> {
-                        updateAttractorIndexDisplay(iaStr);
-                        updateMetricsDisplay(rmssdStr, pnn50Str, finalLfHfStr, tpStr);
+                        cachedRmssd = rmssdStr;
+                        cachedPnn50 = pnn50Str;
+                        cachedLfHf = finalLfHfStr;
+                        cachedTp = tpStr;
+                        cachedIa = iaStr;
+                        if (ui != null && ui.tvAttractorIndex != null) {
+                            ui.tvAttractorIndex.setText(String.format(Locale.US, "IA:[%s]%%", iaStr));
+                        }
+                        syncCycleMetricsFromService();
+                        refreshTwoLineMetricsUi();
                     });
                 }
 
@@ -1028,6 +1153,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (ui.btnExit != null) {
             ui.btnExit.setOnClickListener(v -> {
+                captureSessionEndSummary();
                 isSessionUdpActive = false;
                 stopUdpBroadcastLoop();
                 currentBroadcastPhase = 0f;
@@ -1075,9 +1201,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         // 2. Восстановление статуса авторизации и кнопок
         setInterfaceAuthorizedState(isProfileAuthorized);
 
-        // 3. Восстановление метрик ВСР, имени профиля, PhM, FM и IA из кэшей
-        updateMetricsDisplay(cachedRmssd, cachedPnn50, cachedLfHf, cachedTp);
-        updateAttractorIndexDisplay(cachedIa);
+        // 3. Восстановление метрик ВСР, второй строки (CTp/CTd, RtRt, IA), PhM и FM из кэшей
+        syncCycleMetricsFromService();
+        refreshTwoLineMetricsUi();
         updatePhimIndexDisplay(cachedPhim);
         updateMayerFrequencyIndexDisplay(cachedFm);
 
@@ -1306,33 +1432,17 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         cachedPnn50 = pnn50;
         cachedLfHf = lfHfStr;
         cachedTp = tp;
-        UiBuilder.updateHrvDisplay(
-                ui.tvHrvMetrics,
-                activeProfileName,
-                rmssd,
-                pnn50,
-                formatIaForHrvLine(cachedIa),
-                lfHfStr,
-                tp
-        );
+        syncCycleMetricsFromService();
+        refreshTwoLineMetricsUi();
     }
 
     private void updateAttractorIndexDisplay(String iaValue) {
         cachedIa = iaValue;
-        if (ui.tvAttractorIndex != null) {
+        if (ui != null && ui.tvAttractorIndex != null) {
             ui.tvAttractorIndex.setText(String.format(Locale.US, "IA:[%s]%%", iaValue));
         }
-        if (ui != null && ui.tvHrvMetrics != null) {
-            UiBuilder.updateHrvDisplay(
-                    ui.tvHrvMetrics,
-                    activeProfileName,
-                    cachedRmssd,
-                    cachedPnn50,
-                    formatIaForHrvLine(cachedIa),
-                    cachedLfHf,
-                    cachedTp
-            );
-        }
+        syncCycleMetricsFromService();
+        refreshTwoLineMetricsUi();
     }
 
     private void updatePhimIndexDisplay(String phimValue) {
@@ -1399,6 +1509,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 isProfileAuthorized = true;
 
                 setInterfaceAuthorizedState(true);
+                cachedCtPair = "--/--";
+                cachedRtRt = "--";
+                lastCtpNumeric = Double.NaN;
+                lastCtdNumeric = Double.NaN;
+                lastRtRtNumeric = Double.NaN;
                 updateAttractorIndexDisplay("--");
                 updateMetricsDisplay("--", "--", "--", "--");
                 updatePhimIndexDisplay("--");
@@ -1458,6 +1573,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     activeProfileName = "Не выбран";
                     isProfileAuthorized = false;
                     isTrainingSelected = false;
+                    cachedCtPair = "--/--";
+                    cachedRtRt = "--";
+                    lastCtpNumeric = Double.NaN;
+                    lastCtdNumeric = Double.NaN;
+                    lastRtRtNumeric = Double.NaN;
                     setInterfaceAuthorizedState(false);
                     updateAttractorIndexDisplay("--");
                     updateMetricsDisplay("--", "--", "--", "--");
@@ -1537,6 +1657,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         lastLfHfNumeric = Double.NaN;
         lastTpNumeric = Double.NaN;
         lastIaNumeric = Double.NaN;
+        lastCtpNumeric = Double.NaN;
+        lastCtdNumeric = Double.NaN;
+        lastRtRtNumeric = Double.NaN;
+        cachedCtPair = "--/--";
+        cachedRtRt = "--";
+        lastSessionSummaryText = "";
 
         currentBreathRatio = "1/1";
         if (ui != null && ui.pacerView != null) {
@@ -1612,6 +1738,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         updateAttractorIndexDisplay("--");
         updateMetricsDisplay("--", "--", "--", "--");
+        refreshTwoLineMetricsUi();
         updatePhimIndexDisplay("--");
         updateMayerFrequencyIndexDisplay(fixedModulationPeriodMs);
         updateRightPanelStatus();
@@ -1694,6 +1821,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     private void stopMonitoring() {
+        captureSessionEndSummary();
+
         isRecording = false;
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
@@ -1704,6 +1833,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         lastLfHfNumeric = Double.NaN;
         lastTpNumeric = Double.NaN;
         lastIaNumeric = Double.NaN;
+        lastCtpNumeric = Double.NaN;
+        lastCtdNumeric = Double.NaN;
+        lastRtRtNumeric = Double.NaN;
+        cachedCtPair = "--/--";
+        cachedRtRt = "--";
 
         currentBreathRatio = "1/1";
         if (ui != null && ui.pacerView != null) {
@@ -1752,6 +1886,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updatePresetButtonsState();
         updateAttractorIndexDisplay("--");
         updateMetricsDisplay("--", "--", "--", "--");
+        refreshTwoLineMetricsUi();
         updatePhimIndexDisplay("--");
 
         if (isProfileAuthorized && activeProfileId != -1L) {
@@ -1938,6 +2073,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                     }
 
                                     updateMetricsDisplay("--", "--", currentLfHfDisplayStr, "--");
+                                    refreshTwoLineMetricsUi();
                                     updatePhimIndexDisplay(initialPhase);
                                     updateMayerFrequencyIndexDisplay(activePeriodMs);
 
