@@ -73,6 +73,10 @@ public class MasterClock {
         return baseDurationMs;
     }
 
+    public float getCurrentPhaseValue() {
+        return currentPhaseValue;
+    }
+
     public void start(float initialPhase) {
         if (isRunning) return;
         isRunning = true;
