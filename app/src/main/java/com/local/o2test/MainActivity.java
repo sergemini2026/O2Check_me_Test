@@ -472,28 +472,42 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
-     * Динамический расчёт RtRt (%) по накопленной серии EMA в HrvForegroundService.
+     * Динамический расчёт RtRt (%) с инверсией границ 0 и 100 (100.0 - rtRtFact)
+     * по накопленной серии EMA в HrvForegroundService.
      */
     private double computeDynamicRtRtPct(double fallbackEma) {
+        double rawPct = Double.NaN;
         if (isBound && hrvService != null) {
             List<Double> emaSeries = hrvService.getSessionEmaSeries();
             if (emaSeries != null && !emaSeries.isEmpty()) {
-                return HrvCalculator.calculateRetentionRatePct(emaSeries, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+                rawPct = HrvCalculator.calculateRetentionRatePct(emaSeries, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
             }
         }
-        if (!Double.isNaN(fallbackEma) && !Double.isInfinite(fallbackEma)) {
+        if (Double.isNaN(rawPct) && !Double.isNaN(fallbackEma) && !Double.isInfinite(fallbackEma)) {
             List<Double> single = new ArrayList<>();
             single.add(fallbackEma);
-            return HrvCalculator.calculateRetentionRatePct(single, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+            rawPct = HrvCalculator.calculateRetentionRatePct(single, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
         }
-        return Double.NaN;
+        if (Double.isNaN(rawPct) || Double.isInfinite(rawPct)) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, Math.min(100.0, 100.0 - rawPct));
     }
 
     /**
      * Синхронизация CTp/CTd и динамического RtRt из активного сервиса.
+     * Во время фазы "Тест PSTI" параметры оценки модуляции не рассчитываются и не выводятся (--/-- и --).
      */
     private void syncCycleMetricsFromService() {
         if (!isBound || hrvService == null) {
+            return;
+        }
+        if (hrvService.isPostiTraceActive()) {
+            lastCtpNumeric = Double.NaN;
+            lastCtdNumeric = Double.NaN;
+            lastRtRtNumeric = Double.NaN;
+            cachedCtPair = "--/--";
+            cachedRtRt = "--";
             return;
         }
         double ctp = hrvService.getCurrentTrendDelta();
@@ -1390,30 +1404,39 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         );
     }
 
+    private String formatStatusWithProfile(String statusBody) {
+        String profileLabel = (activeProfileName != null && !activeProfileName.trim().isEmpty())
+                ? activeProfileName.trim()
+                : "Не выбран";
+        return "Профиль: " + profileLabel + " | " + statusBody;
+    }
+
     private void updateRightPanelStatus() {
         if (ui.tvStatusValue == null) return;
         boolean isPostiActive = isBound && hrvService != null && hrvService.isPostiTraceActive();
 
         String pstiSuffix = (lastPstiScore > 0.0) ? String.format(Locale.US, " PSTI [%.1f%%]", lastPstiScore) : "";
 
+        String statusBody;
         if (!isRecording) {
             if (!isTrainingSelected) {
-                ui.tvStatusValue.setText("Статус: Выберите тренировку" + pstiSuffix);
+                statusBody = "Статус: Выберите тренировку" + pstiSuffix;
             } else {
-                ui.tvStatusValue.setText("Статус: Готов " + currentWorkoutMode + pstiSuffix);
+                statusBody = "Статус: Готов " + currentWorkoutMode + pstiSuffix;
             }
         } else {
             if (isPostiActive) {
-                ui.tvStatusValue.setText(String.format(Locale.US, "Статус: Замер следа (PSTI)%s", pstiSuffix));
+                statusBody = String.format(Locale.US, "Статус: Замер следа (PSTI)%s", pstiSuffix);
             } else if (isTrainingModeActive) {
                 int totalBlocks = trainingTargetX;
                 int nextBlockNum = Math.min(totalBlocks, Math.max(1, currentBlockNumber));
                 String blockInfo = String.format(Locale.US, "Блок %d/%d", nextBlockNum, totalBlocks);
-                ui.tvStatusValue.setText(String.format(Locale.US, "Статус: %s - %s%s", currentWorkoutMode, blockInfo, pstiSuffix));
+                statusBody = String.format(Locale.US, "Статус: %s - %s%s", currentWorkoutMode, blockInfo, pstiSuffix);
             } else {
-                ui.tvStatusValue.setText("Статус: Пранаяма" + pstiSuffix);
+                statusBody = "Статус: Пранаяма" + pstiSuffix;
             }
         }
+        ui.tvStatusValue.setText(formatStatusWithProfile(statusBody));
     }
 
     private String formatIaForHrvLine(String iaValue) {
@@ -1517,6 +1540,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 updateAttractorIndexDisplay("--");
                 updateMetricsDisplay("--", "--", "--", "--");
                 updatePhimIndexDisplay("--");
+                updateRightPanelStatus();
 
                 // Шаг 6: Автоматическая инициализация сессии, статуса и пейсера по сохраненному в профиле FM
                 dbExecutor.execute(() -> {
@@ -1583,6 +1607,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     updateMetricsDisplay("--", "--", "--", "--");
                     updatePhimIndexDisplay("--");
                     updateMayerFrequencyIndexDisplay("--");
+                    updateRightPanelStatus();
                     updatePacerPeriodRegulatorState();
                     updatePresetButtonsState();
                     onLog("[GATEKEEPER] Активный профиль удален. Сессия завершена.");
@@ -2032,7 +2057,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                             if (count < CALIBRATION_TARGET) {
                                 float percent = Math.min(100.0f, (count / (float) CALIBRATION_TARGET) * 100.0f);
-                                String statusText = String.format(Locale.US, "Идет сбор данных для фазовой автоподстройки: %.0f%%", percent);
+                                String statusText = formatStatusWithProfile(
+                                        String.format(Locale.US, "Идет сбор данных для фазовой автоподстройки: %.0f%%", percent)
+                                );
                                 runOnUiThread(() -> {
                                     if (ui.tvStatusValue != null) {
                                         ui.tvStatusValue.setText(statusText);
@@ -2069,7 +2096,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                                 runOnUiThread(() -> {
                                     if (ui.tvStatusValue != null) {
-                                        ui.tvStatusValue.setText("Сбор завершен");
+                                        ui.tvStatusValue.setText(formatStatusWithProfile("Сбор завершен"));
                                     }
 
                                     updateMetricsDisplay("--", "--", currentLfHfDisplayStr, "--");
