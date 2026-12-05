@@ -385,9 +385,9 @@ public class UiBuilder {
         // Базовый отступ в альбомном режиме = 6 dp; в двухоконном режиме уменьшаем на 10 dp.
         // Меняйте splitWindowTestBtnOffsetDp при подборе точного положения кнопки «ТЕСТ».
         // =========================================================================
-        int landscapeTestBtnMarginDp = 6;
-        int portraitTestBtnMarginDp = 26;
-        int splitWindowTestBtnOffsetDp = 10;
+        int landscapeTestBtnMarginDp = 12;
+        int portraitTestBtnMarginDp = 20;
+        int splitWindowTestBtnOffsetDp = 16;
         int effectiveTestBtnMarginDp = !isLandscape
                 ? portraitTestBtnMarginDp
                 : (isSplitWindow ? (landscapeTestBtnMarginDp + splitWindowTestBtnOffsetDp) : landscapeTestBtnMarginDp);
