@@ -178,12 +178,15 @@ public class TrainingDialogHelper {
     private static void showIgztSubMenu(Context context, TrainingStartCallback callback) {
         CharSequence[] igztModes = {
             "Гипоксически-гипероксическая",
-            "Гипероксически-гипоксическая",
-            "Длительная гипоксическая",
-            "Длительная гипероксическая"
+            "Гипероксически-гипоксическая"
         };
 
-        showCustomMenuDialog(context, "ИГГТ (рандомная)", igztModes, -1, position -> {
+        int[] igztIcons = {
+            R.drawable.ic_menu_waves,
+            R.drawable.ic_menu_waves
+        };
+
+        showCustomMenuDialog(context, "ИГГТ (рандомная)", igztModes, igztIcons, -1, position -> {
             Toast.makeText(context, "Модуль ИГГТ находится в разработке", Toast.LENGTH_SHORT).show();
         }, "Назад", () -> openTrainingDialog(context, null, -1L, "", true, callback));
     }
