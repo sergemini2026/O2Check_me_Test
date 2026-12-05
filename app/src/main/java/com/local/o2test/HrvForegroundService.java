@@ -63,9 +63,9 @@ public class HrvForegroundService extends Service {
     private long currentDumpStartTime = 0L;
 
     private final List<Integer> slidingWindowList = Collections.synchronizedList(new ArrayList<>());
-    private boolean isPostiTraceActive = false;
-    private boolean postiCompletionTriggered = false;
-    private boolean isMayerTestMode = false;
+    private volatile boolean isPostiTraceActive = false;
+    private volatile boolean postiCompletionTriggered = false;
+    private volatile boolean isMayerTestMode = false;
 
     // Шаг Б.5: источник правды для текущего соотношения фаз дыхательного цикла ("1/1" или "1/2")
     private volatile String currentBreathRatio = "1/1";
@@ -97,11 +97,11 @@ public class HrvForegroundService extends Service {
     private final List<Integer> macroHrWindow = Collections.synchronizedList(new ArrayList<>());
 
     private int trainingTargetX = 1;
-    private int sliceCounter = 0;
-    private int dumpCounter = 1;
-    private int currentBlockNumber = 0;
+    private volatile int sliceCounter = 0;
+    private volatile int dumpCounter = 1;
+    private volatile int currentBlockNumber = 0;
 
-    private boolean isRecording = false;
+    private volatile boolean isRecording = false;
     private ServiceCallback callback;
 
     private final List<SessionSnapshot> snapshotBuffer = Collections.synchronizedList(new ArrayList<>());
@@ -114,10 +114,10 @@ public class HrvForegroundService extends Service {
     private AudioPacerEngine serviceAudioEngine;
     private MasterClock serviceMasterClock;
     private int currentAudioResId = R.raw.o2test_01;
-    private long currentModulationPeriodMs = DEFAULT_MODULATION_PERIOD_MS;
+    private volatile long currentModulationPeriodMs = DEFAULT_MODULATION_PERIOD_MS;
 
     // Актуальное действующее/вычисленное значение частоты Майера (FM, Гц) сессии
-    private float currentSessionFmHz = DEFAULT_FM_HZ;
+    private volatile float currentSessionFmHz = DEFAULT_FM_HZ;
 
     public static class QuantumContext {
         private final int dumpIndex;
@@ -772,31 +772,48 @@ public class HrvForegroundService extends Service {
             }
 
             // 3. МАКРО-УРОВЕНЬ: Накопление 300 RR для макро-дампа
+            int rrCount;
+            int currentHr = 0;
+            boolean shouldNotifyProgress = false;
+            boolean shouldTriggerMacroDump = false;
+            List<Integer> dumpSnapshotData = null;
+            List<Integer> partialRrCopy = null;
+            int avgHr = 0;
+            int dumpIndexSnapshot;
+            boolean pstiSnapshot;
+
             synchronized (macroRrBuffer) {
                 macroRrBuffer.add(rrMs);
                 int instantHr = Math.round(60000.0f / rrMs);
                 macroHrWindow.add(instantHr);
 
-                int rrCount = macroRrBuffer.size();
-                if (callback != null) {
-                    callback.onMacroRrCountChanged(rrCount, dumpCounter, isPostiTraceActive);
-                }
+                rrCount = macroRrBuffer.size();
+                dumpIndexSnapshot = dumpCounter;
+                pstiSnapshot = isPostiTraceActive;
 
-                if (callback != null && rrCount < TARGET_MACRO_RR_COUNT && (rrCount % 10 == 0)) {
-                    int currentHr = calculateAverageHr(macroHrWindow);
-                    HrvCalculator.Metrics partialMetrics = HrvCalculator.calculate(macroRrBuffer);
-                    callback.onMacroProgressUpdated(rrCount, TARGET_MACRO_RR_COUNT, currentHr, partialMetrics);
-                }
-
-                if (rrCount >= TARGET_MACRO_RR_COUNT) {
-                    List<Integer> dumpSnapshotData = new ArrayList<>(macroRrBuffer);
-                    int avgHr = calculateAverageHr(macroHrWindow);
-
+                if (rrCount < TARGET_MACRO_RR_COUNT && (rrCount % 10 == 0)) {
+                    currentHr = calculateAverageHr(macroHrWindow);
+                    partialRrCopy = new ArrayList<>(macroRrBuffer);
+                    shouldNotifyProgress = true;
+                } else if (rrCount >= TARGET_MACRO_RR_COUNT) {
+                    dumpSnapshotData = new ArrayList<>(macroRrBuffer);
+                    avgHr = calculateAverageHr(macroHrWindow);
                     macroRrBuffer.clear();
                     macroHrWindow.clear();
-
-                    processAndSaveMacroDump(dumpSnapshotData, avgHr);
+                    shouldTriggerMacroDump = true;
                 }
+            }
+
+            if (callback != null && !shouldTriggerMacroDump) {
+                callback.onMacroRrCountChanged(rrCount, dumpIndexSnapshot, pstiSnapshot);
+                if (shouldNotifyProgress && partialRrCopy != null) {
+                    HrvCalculator.Metrics partialMetrics = HrvCalculator.calculate(partialRrCopy);
+                    callback.onMacroProgressUpdated(rrCount, TARGET_MACRO_RR_COUNT, currentHr, partialMetrics);
+                }
+            }
+
+            if (shouldTriggerMacroDump && dumpSnapshotData != null) {
+                processAndSaveMacroDump(dumpSnapshotData, avgHr);
             }
         }
     }
