@@ -181,6 +181,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     };
 
+    private static double toDisplayRtRt(double rawRtRt) {
+        if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
+    }
+
+    private static String formatDisplayRtRt(double rawRtRt) {
+        double displayValue = toDisplayRtRt(rawRtRt);
+        if (Double.isNaN(displayValue) || Double.isInfinite(displayValue)) {
+            return "--";
+        }
+        return String.format(Locale.US, "%.2f", displayValue);
+    }
+
     private static SpannableString getCenteredTitle(String title) {
         SpannableString s = new SpannableString(title);
         s.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), 0, s.length(), 0);
@@ -326,11 +341,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 if (isBound && hrvService != null) {
                     hrvService.setMayerTestMode(isActive);
                 }
-                if (isActive && !"1/1".equals(currentBreathRatio)) {
-                    runOnUiThread(() -> applyBreathRatioSelection("1/1", false));
-                } else {
-                    runOnUiThread(() -> updatePresetButtonsState());
-                }
+                runOnUiThread(() -> {
+                    if (isActive && !"1/1".equals(currentBreathRatio)) {
+                        applyBreathRatioSelection("1/1", false);
+                    } else {
+                        updatePresetButtonsState();
+                    }
+                });
                 if (isSessionUdpActive) {
                     sendUdpTelemetryPacketNow();
                 }
@@ -472,8 +489,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
-     * Динамический расчёт RtRt (%) с инверсией границ 0 и 100 (100.0 - rtRtFact)
-     * по накопленной серии EMA в HrvForegroundService.
+     * Вычисление отображаемого RtRt с инверсией границ 0 и 100 (100.0 - rawRtRt)
+     * в диапазоне [0.0; 100.0] по накопленной серии EMA в HrvForegroundService.
      */
     private double computeDynamicRtRtPct(double fallbackEma) {
         double rawPct = Double.NaN;
@@ -488,14 +505,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             single.add(fallbackEma);
             rawPct = HrvCalculator.calculateRetentionRatePct(single, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
         }
-        if (Double.isNaN(rawPct) || Double.isInfinite(rawPct)) {
-            return Double.NaN;
-        }
-        return Math.max(0.0, Math.min(100.0, 100.0 - rawPct));
+        return toDisplayRtRt(rawPct);
     }
 
     /**
-     * Синхронизация CTp/CTd и динамического RtRt из активного сервиса.
+     * Синхронизация CTp/CTd и отображаемого RtRt из активного сервиса.
      * Во время фазы "Тест PSTI" параметры оценки модуляции не рассчитываются и не выводятся (--/-- и --).
      */
     private void syncCycleMetricsFromService() {
@@ -530,10 +544,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             cachedCtPair = String.format(Locale.US, "--/%+.3f", ctd);
         }
 
-        double rtRtPct = computeDynamicRtRtPct(currentEma);
-        if (!Double.isNaN(rtRtPct) && !Double.isInfinite(rtRtPct)) {
-            lastRtRtNumeric = rtRtPct;
-            cachedRtRt = String.format(Locale.US, "%.1f%%", rtRtPct);
+        double rtRtDisplay = computeDynamicRtRtPct(currentEma);
+        if (!Double.isNaN(rtRtDisplay) && !Double.isInfinite(rtRtDisplay)) {
+            lastRtRtNumeric = rtRtDisplay;
+            cachedRtRt = formatDisplayRtRt(rtRtDisplay);
         }
     }
 
@@ -562,6 +576,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private void captureSessionEndSummary() {
         syncCycleMetricsFromService();
         double avgEma = (isBound && hrvService != null) ? hrvService.getCurrentSessionAvgEma() : 0.0;
+        String rtRtSummaryStr = (!Double.isNaN(lastRtRtNumeric) && !Double.isInfinite(lastRtRtNumeric))
+                ? formatDisplayRtRt(lastRtRtNumeric)
+                : cachedRtRt;
         lastSessionSummaryText = String.format(Locale.US,
                 "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
                 activeProfileName,
@@ -572,7 +589,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 cachedLfHf,
                 cachedTp,
                 cachedCtPair,
-                cachedRtRt,
+                rtRtSummaryStr,
                 avgEma,
                 formatIaForHrvLine(cachedIa),
                 lastPstiScore
@@ -1922,22 +1939,23 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     final float profileFm = (profile != null && profile.getFm() > 0f) ? profile.getFm() : DEFAULT_FM_HZ;
 
                     runOnUiThread(() -> {
-                        if (!isRecording) {
-                            updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", profileFm));
-                            if (modulationManager != null) {
-                                modulationManager.setModulationFrequencyHz(profileFm);
-                                modulationManager.applyModulation(hrvService, isBound);
-                            }
-                            if (isBound && hrvService != null) {
-                                hrvService.setSessionFmHz(profileFm);
-                            }
-                            if (ui != null && ui.pacerView != null && modulationManager != null) {
-                                ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
-                            }
-                            updatePacerPeriodRegulatorState();
-                            updatePresetButtonsState();
-                            sendUdpTelemetryPacketNow();
+                        if (isFinishing() || isDestroyed() || isRecording || ui == null) {
+                            return;
                         }
+                        updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", profileFm));
+                        if (modulationManager != null) {
+                            modulationManager.setModulationFrequencyHz(profileFm);
+                            modulationManager.applyModulation(hrvService, isBound);
+                        }
+                        if (isBound && hrvService != null) {
+                            hrvService.setSessionFmHz(profileFm);
+                        }
+                        if (ui.pacerView != null && modulationManager != null) {
+                            ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
+                        }
+                        updatePacerPeriodRegulatorState();
+                        updatePresetButtonsState();
+                        sendUdpTelemetryPacketNow();
                     });
                 } catch (Exception e) {
                     e.printStackTrace();
