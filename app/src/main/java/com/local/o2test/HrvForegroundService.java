@@ -1090,32 +1090,45 @@ public class HrvForegroundService extends Service {
                     hasMicroContourBaseline = true;
                 }
 
-                float startContourPhase = normalizePhase01(lastMicroContourPhase);
-                long windowDurationMs = Math.max(0L, sliceTimestampMs - lastMicroSliceTimestampMs);
-                int fullCycles = Math.max(0, contourCompletedFullCycles);
+                double nExp = 0.0;
+                double nFact = 0.0;
+                double cycleIaPct = 0.0;
+                double currentDeviation = 0.0;
+                double trendDelta = 0.0;
 
-                double nExp = HrvCalculator.calculateExpectedCycles(windowDurationMs, currentModulationPeriodMs);
-                double nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCycles);
-                double cycleIaPct = HrvCalculator.calculateCycleAttractorIndexPercent(nFact, nExp);
-                double currentDeviation = HrvCalculator.calculateCycleDeviation(nFact, nExp);
-                double trendDelta = hasPreviousCycleDeviation ? (currentDeviation - previousCycleDeviation) : 0.0;
+                if (!isPostiTraceActive) {
+                    float startContourPhase = normalizePhase01(lastMicroContourPhase);
+                    long windowDurationMs = Math.max(0L, sliceTimestampMs - lastMicroSliceTimestampMs);
+                    int fullCycles = Math.max(0, contourCompletedFullCycles);
 
-                currentTrendDelta = trendDelta;
-                previousCycleDeviation = currentDeviation;
-                hasPreviousCycleDeviation = true;
+                    nExp = HrvCalculator.calculateExpectedCycles(windowDurationMs, currentModulationPeriodMs);
+                    nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCycles);
+                    cycleIaPct = HrvCalculator.calculateCycleAttractorIndexPercent(nFact, nExp);
+                    currentDeviation = HrvCalculator.calculateCycleDeviation(nFact, nExp);
+                    trendDelta = hasPreviousCycleDeviation ? (currentDeviation - previousCycleDeviation) : 0.0;
 
-                currentCycleEma = HrvCalculator.updateCycleEma(
-                        currentCycleEma,
-                        nFact,
-                        nExp,
-                        HrvCalculator.DEFAULT_CYCLE_EMA_ALPHA
-                );
+                    currentTrendDelta = trendDelta;
+                    previousCycleDeviation = currentDeviation;
+                    hasPreviousCycleDeviation = true;
 
-                synchronized (currentMacroDumpEmaList) {
-                    currentMacroDumpEmaList.add(currentCycleEma);
-                }
-                synchronized (sessionEmaSeries) {
-                    sessionEmaSeries.add(currentCycleEma);
+                    currentCycleEma = HrvCalculator.updateCycleEma(
+                            currentCycleEma,
+                            nFact,
+                            nExp,
+                            HrvCalculator.DEFAULT_CYCLE_EMA_ALPHA
+                    );
+
+                    synchronized (currentMacroDumpEmaList) {
+                        currentMacroDumpEmaList.add(currentCycleEma);
+                    }
+                    synchronized (sessionEmaSeries) {
+                        sessionEmaSeries.add(currentCycleEma);
+                    }
+                } else {
+                    currentTrendDelta = 0.0;
+                    previousCycleDeviation = 0.0;
+                    hasPreviousCycleDeviation = false;
+                    currentCycleEma = 0.0;
                 }
 
                 lastMicroSliceTimestampMs = sliceTimestampMs;
@@ -1149,8 +1162,8 @@ public class HrvForegroundService extends Service {
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[CYCLE_SLICE] #%d (Dump #%d) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
-                            sliceCounter, dumpCounter, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
+                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
+                            sliceCounter, dumpCounter, isPostiTraceActive, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
                 }
 
                 if (callback != null) {
