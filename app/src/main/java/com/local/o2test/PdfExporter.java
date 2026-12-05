@@ -700,7 +700,7 @@ public class PdfExporter {
                     float rowFm = (snapshotIdx < logSnapshotFmValues.size() && logSnapshotFmValues.get(snapshotIdx) > 0f)
                             ? logSnapshotFmValues.get(snapshotIdx)
                             : fallbackFm;
-                    boolean isPstiPhase = Boolean.TRUE.equals(s.getIsPstiPhase());
+                    boolean isPstiPhase = s.isPstiPhase();
                     boolean isTestModeCurrent = s.isMayerTestMode();
 
                     boolean isPhaseChanged = (snapshotIdx == 0) || (logSnapshots.get(snapshotIdx - 1).isPstiPhase() != isPstiPhase);
@@ -937,7 +937,7 @@ public class PdfExporter {
     }
 
     /**
-     * Упорядочивает срезы сессии по dumpIndex и времени (getTimestampMs()) без фильтрации по isMacroDump
+     * Упорядочивает срезы сессии по dumpIndex и времени (getTimestamp()) без фильтрации по isMacroDump
      * и без использования первичного ключа id.
      */
     private static List<HrvSnapshotEntity> orderSlicesByDumpIndexAndTime(List<HrvSnapshotEntity> source) {
@@ -955,7 +955,7 @@ public class PdfExporter {
                 if (dumpCmp != 0) {
                     return dumpCmp;
                 }
-                return Long.compare(a.getTimestampMs(), b.getTimestampMs());
+                return Long.compare(a.getTimestamp(), b.getTimestamp());
             }
         });
 
@@ -989,8 +989,8 @@ public class PdfExporter {
         Map<Integer, List<Double>> emaByDump = new LinkedHashMap<>();
         for (HrvSnapshotEntity slice : slices) {
             if (slice == null) continue;
-            if (Boolean.TRUE.equals(slice.getIsPstiPhase())) continue;
-            if (Boolean.TRUE.equals(slice.getIsMacroDump())) continue;
+            if (slice.isPstiPhase()) continue;
+            if (slice.isMacroDump()) continue;
 
             double emaVal = slice.getEma();
             if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
