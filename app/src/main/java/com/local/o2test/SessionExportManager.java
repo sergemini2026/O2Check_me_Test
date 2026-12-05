@@ -21,8 +21,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -307,17 +311,14 @@ public class SessionExportManager {
 
         final List<SessionSnapshot> capturedSnapshots;
         final List<Double> serviceEmaSeries;
-        final double serviceRetentionRatePct;
         final double serviceAvgEma;
         if (isBound && hrvService != null) {
             capturedSnapshots = hrvService.flushSnapshotBuffer();
             serviceEmaSeries = hrvService.getSessionEmaSeries();
-            serviceRetentionRatePct = hrvService.getCurrentSessionRetentionRatePct();
             serviceAvgEma = hrvService.getCurrentSessionAvgEma();
         } else {
             capturedSnapshots = new ArrayList<>();
             serviceEmaSeries = new ArrayList<>();
-            serviceRetentionRatePct = 0.0;
             serviceAvgEma = 0.0;
         }
 
@@ -393,10 +394,19 @@ public class SessionExportManager {
                     }
                 }
 
+                List<HrvSnapshotEntity> rawReportSnapshots = db.hrvSnapshotDao().getOrderedSnapshotsForReport(sessionStartTime, endTime);
+                if (rawReportSnapshots == null || rawReportSnapshots.isEmpty()) {
+                    rawReportSnapshots = entityList;
+                }
+
+                // Группируем и сортируем срезы сессии по dumpIndex и времени (без фильтрации по isMacroDump и без сортировки по id)
+                final List<HrvSnapshotEntity> reportSnapshots = groupAndSortSlicesByDumpIndexAndTime(rawReportSnapshots);
+
+                // Сводный RtRt с инверсией (100.0 - rtRtFact, диапазон 0..100%) по макродампам:
+                // сначала среднее EMA по микросрезам каждого макродампа (dumpIndex), затем усреднение по макродампам
+                final double finalRtRt = computeInvertedMacroDumpRtRtPct(reportSnapshots);
+
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
-                double finalRtRt = (!serviceEmaSeries.isEmpty())
-                        ? serviceRetentionRatePct
-                        : HrvCalculator.calculateRetentionRatePct(effectiveEmaSeries, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
                 double finalAvgEma = (!serviceEmaSeries.isEmpty())
                         ? serviceAvgEma
                         : calculateMeanEma(effectiveEmaSeries);
@@ -425,11 +435,6 @@ public class SessionExportManager {
                         finalRetentionSign
                 );
                 long sessionId = db.sessionDao().insertSessionSync(session);
-
-                List<HrvSnapshotEntity> reportSnapshots = db.hrvSnapshotDao().getOrderedSnapshotsForReport(sessionStartTime, endTime);
-                if (reportSnapshots == null || reportSnapshots.isEmpty()) {
-                    reportSnapshots = entityList;
-                }
 
                 // Сопоставляем каждый снимок отчёта с актуальным значением FM из capturedSnapshots
                 final List<Float> snapshotFmValues = resolveSnapshotFmValues(reportSnapshots, capturedSnapshots, profileFm);
@@ -492,7 +497,6 @@ public class SessionExportManager {
                     pstiHistory.add(lastPstiScore);
                 }
 
-                final List<HrvSnapshotEntity> finalReportSnapshots = reportSnapshots;
                 android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
 
                 if (DEBUG && callback != null && (!finalConvergenceSummary.isEmpty() || !finalMayerTestRuns.isEmpty())) {
@@ -506,7 +510,7 @@ public class SessionExportManager {
                         trainingTargetX,
                         sessionStartTime,
                         endTime,
-                        finalReportSnapshots,
+                        reportSnapshots,
                         sessionRrList,
                         trainingPoints,
                         testPoints,
@@ -547,6 +551,99 @@ public class SessionExportManager {
                 }
             }
         });
+    }
+
+    /**
+     * Группирует и сортирует срезы сессии по dumpIndex и времени (getTimestampMs()).
+     * Не фильтрует срезы по isMacroDump и не опирается на первичный ключ id.
+     */
+    private static List<HrvSnapshotEntity> groupAndSortSlicesByDumpIndexAndTime(List<HrvSnapshotEntity> source) {
+        if (source == null || source.isEmpty()) {
+            return new ArrayList<>();
+        }
+
+        List<HrvSnapshotEntity> sortedCopy = new ArrayList<>(source);
+        Collections.sort(sortedCopy, new Comparator<HrvSnapshotEntity>() {
+            @Override
+            public int compare(HrvSnapshotEntity a, HrvSnapshotEntity b) {
+                if (a == b) return 0;
+                if (a == null) return 1;
+                if (b == null) return -1;
+                int dumpCmp = Integer.compare(a.getDumpIndex(), b.getDumpIndex());
+                if (dumpCmp != 0) {
+                    return dumpCmp;
+                }
+                return Long.compare(a.getTimestampMs(), b.getTimestampMs());
+            }
+        });
+
+        Map<Integer, List<HrvSnapshotEntity>> groupedByDump = new LinkedHashMap<>();
+        for (HrvSnapshotEntity item : sortedCopy) {
+            if (item == null) continue;
+            int idx = item.getDumpIndex();
+            List<HrvSnapshotEntity> group = groupedByDump.get(idx);
+            if (group == null) {
+                group = new ArrayList<>();
+                groupedByDump.put(idx, group);
+            }
+            group.add(item);
+        }
+
+        List<HrvSnapshotEntity> result = new ArrayList<>(sortedCopy.size());
+        for (List<HrvSnapshotEntity> group : groupedByDump.values()) {
+            result.addAll(group);
+        }
+        return result;
+    }
+
+    /**
+     * Вычисляет сводный RtRt (%) с инверсией (100.0 - rtRtFact, диапазон 0..100%) по макродампам:
+     * сначала среднее EMA по микросрезам каждого макродампа (dumpIndex), затем усреднение по макродампам.
+     */
+    private static double computeInvertedMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
+        if (slices == null || slices.isEmpty()) {
+            return 0.0;
+        }
+
+        Map<Integer, List<Double>> microEmaByDump = new LinkedHashMap<>();
+        for (HrvSnapshotEntity slice : slices) {
+            if (slice == null) continue;
+            if (Boolean.TRUE.equals(slice.getIsPstiPhase())) continue;
+            // Исключаем граничный маркер конца дампа (isMacroDump == true) из числа микросрезов
+            if (Boolean.TRUE.equals(slice.getIsMacroDump())) continue;
+
+            double emaVal = slice.getEma();
+            if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
+
+            int dumpIdx = slice.getDumpIndex();
+            List<Double> list = microEmaByDump.get(dumpIdx);
+            if (list == null) {
+                list = new ArrayList<>();
+                microEmaByDump.put(dumpIdx, list);
+            }
+            list.add(emaVal);
+        }
+
+        List<Double> macroDumpMeanEmas = new ArrayList<>();
+        for (List<Double> dumpMicroEmas : microEmaByDump.values()) {
+            double meanEma = calculateMeanEma(dumpMicroEmas);
+            if (!Double.isNaN(meanEma) && !Double.isInfinite(meanEma)) {
+                macroDumpMeanEmas.add(meanEma);
+            }
+        }
+
+        if (macroDumpMeanEmas.isEmpty()) {
+            return 0.0;
+        }
+
+        double rtRtFact = HrvCalculator.calculateRetentionRatePct(
+                macroDumpMeanEmas,
+                HrvCalculator.DEFAULT_RETENTION_THRESHOLD
+        );
+        if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
+            return 0.0;
+        }
+        return Math.max(0.0, Math.min(100.0, 100.0 - rtRtFact));
     }
 
     private static double calculateMeanEma(List<Double> values) {
