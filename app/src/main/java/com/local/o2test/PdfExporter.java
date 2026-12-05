@@ -48,6 +48,21 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
+    private static double toDisplayRtRt(double rawRtRt) {
+        if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
+    }
+
+    private static String formatDisplayRtRt(double rawRtRt) {
+        double displayValue = toDisplayRtRt(rawRtRt);
+        if (Double.isNaN(displayValue) || Double.isInfinite(displayValue)) {
+            return "--";
+        }
+        return String.format(Locale.US, "%.2f", displayValue);
+    }
+
     public static void generateHrvPdfReport(
             Context context,
             String profileName,
@@ -307,9 +322,10 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
+            String summaryRtRtDisplay = formatDisplayRtRt(100.0 - summaryInvertedRtRtPct);
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
-            drawMetricRow(canvas1, 99, "RtRt:", String.format(Locale.US, "%.1f%%", summaryInvertedRtRtPct), "Коэффициент Удержания когерентности (0 - 100%)");
-            drawMetricRow(canvas1, 112, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore, pstiLfHfRatio), "Средний индекс по дампам теста PSTI");
+            drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Удержания когерентности (0 - 100%)");
+            drawMetricRow(canvas1, 112, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
             drawMetricRow(canvas1, 125, "Индекс Баевского (SI):", String.format(Locale.US, "%.1f у.е.", avgSi), "Индекс напряжения регуляторных систем");
             drawMetricRow(canvas1, 138, "Энтропия (SampEn):", String.format(Locale.US, "%.2f", avgSampEn), "Хаотичность и сложность регуляции");
             drawMetricRow(canvas1, 151, "DFA alpha1:", String.format(Locale.US, "%.2f", avgDfa), "Фрактальная корреляция (самоподобие)");
@@ -708,6 +724,9 @@ public class PdfExporter {
                     boolean isNewPageStart = (rowsOnPage == 0);
 
                     if (isPhaseChanged || isTestModeChanged || isNewPageStart) {
+                        if (currentYLog + 18 > PAGE_HEIGHT - MARGIN) {
+                            break;
+                        }
                         fillPaint.setColor(isTestModeCurrent ? Color.parseColor("#FCE7F3") : Color.parseColor("#E2E8F0"));
                         canvasN.drawRect(MARGIN, currentYLog - 10, PAGE_WIDTH - MARGIN, currentYLog + 4, fillPaint);
 
@@ -747,7 +766,7 @@ public class PdfExporter {
                                         .setAlignment(Layout.Alignment.ALIGN_NORMAL)
                                         .build();
                                 int boxHeight = summaryLayout.getHeight() + 6;
-                                if (currentYLog + boxHeight + 14 <= PAGE_HEIGHT - MARGIN) {
+                                if (currentYLog + boxHeight + 18 <= PAGE_HEIGHT - MARGIN) {
                                     fillPaint.setColor(Color.parseColor("#FDF2F8"));
                                     canvasN.drawRect(MARGIN, currentYLog - 9, PAGE_WIDTH - MARGIN, currentYLog - 9 + boxHeight, fillPaint);
 
@@ -765,6 +784,10 @@ public class PdfExporter {
                                 }
                             }
                         }
+                    }
+
+                    if (currentYLog + 18 > PAGE_HEIGHT - MARGIN) {
+                        break;
                     }
 
                     float modSec = s.getModulationSec() > 0 ? s.getModulationSec() : 10.0f;
@@ -842,8 +865,7 @@ public class PdfExporter {
                                     cumulativeEmaSeries,
                                     HrvCalculator.DEFAULT_RETENTION_THRESHOLD
                             );
-                            double invertedRtRt = Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
-                            rtRtText = String.format(Locale.US, "%.0f%%", invertedRtRt);
+                            rtRtText = formatDisplayRtRt(rawRtRt);
                         }
                     }
 
@@ -980,7 +1002,7 @@ public class PdfExporter {
 
     /**
      * Вычисляет сводный RtRt (%) с инверсией (100.0 - rtRtFact, 0..100%) по макродампам:
-     * сначала среднее EMA по микросрезам каждого макродампа (dumpIndex), затем усреднение по макродампам.
+     * сначала среднее EMA по микросрезам каждого dumpIndex, затем усреднение по макродампам.
      */
     private static double computeSummaryInvertedRtRtPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
@@ -1030,7 +1052,7 @@ public class PdfExporter {
         if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
             return 0.0;
         }
-        return Math.max(0.0, Math.min(100.0, 100.0 - rtRtFact));
+        return toDisplayRtRt(rtRtFact);
     }
 
     /**
