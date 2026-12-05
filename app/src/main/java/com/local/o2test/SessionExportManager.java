@@ -554,7 +554,7 @@ public class SessionExportManager {
     }
 
     /**
-     * Группирует и сортирует срезы сессии по dumpIndex и времени (getTimestampMs()).
+     * Группирует и сортирует срезы сессии по dumpIndex и времени (getTimestamp()).
      * Не фильтрует срезы по isMacroDump и не опирается на первичный ключ id.
      */
     private static List<HrvSnapshotEntity> groupAndSortSlicesByDumpIndexAndTime(List<HrvSnapshotEntity> source) {
@@ -573,7 +573,7 @@ public class SessionExportManager {
                 if (dumpCmp != 0) {
                     return dumpCmp;
                 }
-                return Long.compare(a.getTimestampMs(), b.getTimestampMs());
+                return Long.compare(a.getTimestamp(), b.getTimestamp());
             }
         });
 
@@ -608,9 +608,9 @@ public class SessionExportManager {
         Map<Integer, List<Double>> microEmaByDump = new LinkedHashMap<>();
         for (HrvSnapshotEntity slice : slices) {
             if (slice == null) continue;
-            if (Boolean.TRUE.equals(slice.getIsPstiPhase())) continue;
+            if (slice.isPstiPhase()) continue;
             // Исключаем граничный маркер конца дампа (isMacroDump == true) из числа микросрезов
-            if (Boolean.TRUE.equals(slice.getIsMacroDump())) continue;
+            if (slice.isMacroDump()) continue;
 
             double emaVal = slice.getEma();
             if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
