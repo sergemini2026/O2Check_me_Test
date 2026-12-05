@@ -69,6 +69,21 @@ public class SessionExportManager {
         }
     }
 
+    private static double toDisplayRtRt(double rawRtRt) {
+        if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
+            return Double.NaN;
+        }
+        return Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
+    }
+
+    private static String formatDisplayRtRt(double rawRtRt) {
+        double displayValue = toDisplayRtRt(rawRtRt);
+        if (Double.isNaN(displayValue) || Double.isInfinite(displayValue)) {
+            return "--";
+        }
+        return String.format(Locale.US, "%.2f", displayValue);
+    }
+
     private static SpannableString getCenteredTitle(String title) {
         SpannableString s = new SpannableString(title);
         s.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), 0, s.length(), 0);
@@ -337,7 +352,9 @@ public class SessionExportManager {
         dbExecutor.execute(() -> {
             try {
                 AppDatabase db = AppDatabase.getInstance(context.getApplicationContext());
-                long endTime = System.currentTimeMillis();
+                long rawEndTime = System.currentTimeMillis();
+                long safeStartTime = Math.max(0L, sessionStartTime);
+                final long endTime = Math.max(rawEndTime, safeStartTime);
 
                 // Получаем актуальный профиль из базы для извлечения сохраненного значения FM
                 ProfileEntity profile = db.profileDao().getProfileSync(activeProfileId);
@@ -394,7 +411,7 @@ public class SessionExportManager {
                     }
                 }
 
-                List<HrvSnapshotEntity> rawReportSnapshots = db.hrvSnapshotDao().getOrderedSnapshotsForReport(sessionStartTime, endTime);
+                List<HrvSnapshotEntity> rawReportSnapshots = db.hrvSnapshotDao().getOrderedSnapshotsForReport(safeStartTime, endTime);
                 if (rawReportSnapshots == null || rawReportSnapshots.isEmpty()) {
                     rawReportSnapshots = entityList;
                 }
@@ -405,6 +422,12 @@ public class SessionExportManager {
                 // Сводный RtRt с инверсией (100.0 - rtRtFact, диапазон 0..100%) по макродампам:
                 // сначала среднее EMA по микросрезам каждого макродампа (dumpIndex), затем усреднение по макродампам
                 final double finalRtRt = computeInvertedMacroDumpRtRtPct(reportSnapshots);
+
+                if (DEBUG) {
+                    Log.d(TAG, String.format(Locale.US,
+                            "[EXPORT_MANAGER] Итоговый RtRt (инверсия 100-value): %s",
+                            formatDisplayRtRt(100.0 - finalRtRt)));
+                }
 
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
                 double finalAvgEma = (!serviceEmaSeries.isEmpty())
@@ -643,7 +666,7 @@ public class SessionExportManager {
         if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
             return 0.0;
         }
-        return Math.max(0.0, Math.min(100.0, 100.0 - rtRtFact));
+        return toDisplayRtRt(rtRtFact);
     }
 
     private static double calculateMeanEma(List<Double> values) {
@@ -987,6 +1010,9 @@ public class SessionExportManager {
                             Toast.makeText(context, "Импорт выполнен успешно!", Toast.LENGTH_LONG).show();
                         });
                     } catch (IOException e) {
+                        if (callback != null) {
+                            callback.onLog("[БЭКАП] Ошибка импорта базы данных: " + e.getMessage());
+                        }
                         e.printStackTrace();
                         android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
                         mainHandler.post(() -> Toast.makeText(context, "Ошибка импорта: " + e.getMessage(), Toast.LENGTH_LONG).show());
