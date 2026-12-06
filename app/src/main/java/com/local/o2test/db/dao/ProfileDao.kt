@@ -19,12 +19,6 @@ interface ProfileDao {
     @Update
     fun updateProfileSync(profile: ProfileEntity)
 
-    @Query("UPDATE profiles SET fm = :newFm WHERE id = :profileId")
-    suspend fun updateProfileFm(profileId: Long, newFm: Float)
-
-    @Query("UPDATE profiles SET fm = :newFm WHERE id = :profileId")
-    fun updateProfileFmSync(profileId: Long, newFm: Float)
-
     @Query("SELECT * FROM profiles ORDER BY id DESC")
     fun getAllProfiles(): Flow<List<ProfileEntity>>
 
