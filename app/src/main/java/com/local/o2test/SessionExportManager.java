@@ -209,10 +209,10 @@ public class SessionExportManager {
 
                 if (!capturedSnapshots.isEmpty()) {
                     for (SessionSnapshot snapshot : capturedSnapshots) {
+                        // Передаём 2 аргумента в соответствии с @JvmStatic normalizeBreathRatio(String, boolean) в HrvSnapshotEntity
                         String normalizedRatio = HrvSnapshotEntity.normalizeBreathRatio(
                                 snapshot.getBreathRatio(),
-                                snapshot.isPstiPhase(),
-                                false
+                                snapshot.isPstiPhase()
                         );
                         HrvSnapshotEntity entity = new HrvSnapshotEntity(
                                 snapshot.getTimestamp(),
