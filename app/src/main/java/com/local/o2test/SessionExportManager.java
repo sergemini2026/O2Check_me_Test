@@ -36,37 +36,9 @@ public class SessionExportManager {
     private static final boolean DEBUG = true;
     private static final String TAG = "SessionExportManager";
     private static final String PREF_NAME = "O2AppPrefs";
-    private static final float DEFAULT_SESSION_FM_HZ = 1.0f / 12.0f; // Опорная частота сессии по умолчанию (период 12 с)
 
     public interface ExportCallback {
         void onLog(String message);
-    }
-
-    /**
-     * Запись об одном запуске теста Майера с временными рамками и резюме сходимости ряда.
-     */
-    public static class MayerTestRunEntry {
-        private final long startTimeMs;
-        private final long endTimeMs;
-        private final String convergenceSummary;
-
-        public MayerTestRunEntry(long startTimeMs, long endTimeMs, String convergenceSummary) {
-            this.startTimeMs = startTimeMs;
-            this.endTimeMs = Math.max(startTimeMs, endTimeMs);
-            this.convergenceSummary = (convergenceSummary != null) ? convergenceSummary.trim() : "";
-        }
-
-        public long getStartTimeMs() {
-            return startTimeMs;
-        }
-
-        public long getEndTimeMs() {
-            return endTimeMs;
-        }
-
-        public String getConvergenceSummary() {
-            return convergenceSummary;
-        }
     }
 
     private static double toDisplayRtRt(double rawRtRt) {
@@ -120,62 +92,6 @@ public class SessionExportManager {
                                                 final HrvForegroundService hrvService,
                                                 final boolean isBound,
                                                 final ExportCallback callback) {
-        saveSessionAutomatically(
-                context, prefs, sessionData, activeProfileId, activeProfileName,
-                workoutMode, trainingTargetX, sessionStartTime, currentPolarHr, currentSpo2,
-                lastPstiScore, lastPstiRmssdRatio, baselineLfHf, cycleLfHfValues,
-                "", new ArrayList<MayerTestRunEntry>(), dbExecutor, hrvService, isBound, callback
-        );
-    }
-
-    public static void saveSessionAutomatically(final Context context,
-                                                final SharedPreferences prefs,
-                                                final List<DataPoint> sessionData,
-                                                final long activeProfileId,
-                                                final String activeProfileName,
-                                                final String workoutMode,
-                                                final int trainingTargetX,
-                                                final long sessionStartTime,
-                                                final int currentPolarHr,
-                                                final int currentSpo2,
-                                                final double lastPstiScore,
-                                                final double lastPstiRmssdRatio,
-                                                final double baselineLfHf,
-                                                final String cycleLfHfValues,
-                                                final String mayerConvergenceSummary,
-                                                final ExecutorService dbExecutor,
-                                                final HrvForegroundService hrvService,
-                                                final boolean isBound,
-                                                final ExportCallback callback) {
-        saveSessionAutomatically(
-                context, prefs, sessionData, activeProfileId, activeProfileName,
-                workoutMode, trainingTargetX, sessionStartTime, currentPolarHr, currentSpo2,
-                lastPstiScore, lastPstiRmssdRatio, baselineLfHf, cycleLfHfValues,
-                mayerConvergenceSummary, new ArrayList<MayerTestRunEntry>(),
-                dbExecutor, hrvService, isBound, callback
-        );
-    }
-
-    public static void saveSessionAutomatically(final Context context,
-                                                final SharedPreferences prefs,
-                                                final List<DataPoint> sessionData,
-                                                final long activeProfileId,
-                                                final String activeProfileName,
-                                                final String workoutMode,
-                                                final int trainingTargetX,
-                                                final long sessionStartTime,
-                                                final int currentPolarHr,
-                                                final int currentSpo2,
-                                                final double lastPstiScore,
-                                                final double lastPstiRmssdRatio,
-                                                final double baselineLfHf,
-                                                final String cycleLfHfValues,
-                                                final String mayerConvergenceSummary,
-                                                final List<MayerTestRunEntry> mayerTestRuns,
-                                                final ExecutorService dbExecutor,
-                                                final HrvForegroundService hrvService,
-                                                final boolean isBound,
-                                                final ExportCallback callback) {
         final double lastPstiLfHfRatio = lastPstiRmssdRatio;
 
         if (callback != null) {
@@ -202,10 +118,6 @@ public class SessionExportManager {
         final List<DataPoint> finalTrainingPoints = trainingPoints;
         final List<DataPoint> finalTestPoints = testPoints;
         final String finalWorkoutMode = (workoutMode != null && !workoutMode.isEmpty()) ? workoutMode : "Базовый мониторинг";
-        final String finalConvergenceSummary = (mayerConvergenceSummary != null) ? mayerConvergenceSummary : "";
-        final List<MayerTestRunEntry> finalMayerTestRuns = (mayerTestRuns != null)
-                ? new ArrayList<>(mayerTestRuns)
-                : new ArrayList<MayerTestRunEntry>();
 
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
         File o2TestDir = new File(baseDir, "O2Test");
@@ -223,7 +135,7 @@ public class SessionExportManager {
                 }
                 proceedWithDatabaseAndPdf(context, prefs, finalTrainingPoints, finalTestPoints, csvFilePath,
                         activeProfileId, activeProfileName, finalWorkoutMode, trainingTargetX, sessionStartTime, currentPolarHr, currentSpo2,
-                        lastPstiScore, lastPstiLfHfRatio, baselineLfHf, cycleLfHfValues, finalConvergenceSummary, finalMayerTestRuns,
+                        lastPstiScore, lastPstiLfHfRatio, baselineLfHf, cycleLfHfValues,
                         dbExecutor, hrvService, isBound, callback);
             }
 
@@ -234,7 +146,7 @@ public class SessionExportManager {
                 }
                 proceedWithDatabaseAndPdf(context, prefs, finalTrainingPoints, finalTestPoints, "",
                         activeProfileId, activeProfileName, finalWorkoutMode, trainingTargetX, sessionStartTime, currentPolarHr, currentSpo2,
-                        lastPstiScore, lastPstiLfHfRatio, baselineLfHf, cycleLfHfValues, finalConvergenceSummary, finalMayerTestRuns,
+                        lastPstiScore, lastPstiLfHfRatio, baselineLfHf, cycleLfHfValues,
                         dbExecutor, hrvService, isBound, callback);
             }
         });
@@ -260,85 +172,20 @@ public class SessionExportManager {
                                                   final HrvForegroundService hrvService,
                                                   final boolean isBound,
                                                   final ExportCallback callback) {
-        proceedWithDatabaseAndPdf(
-                context, prefs, trainingPoints, testPoints, csvPath,
-                activeProfileId, activeProfileName, workoutMode, trainingTargetX, sessionStartTime,
-                currentPolarHr, currentSpo2, lastPstiScore, lastPstiRmssdRatio,
-                baselineLfHf, cycleLfHfValues, "", new ArrayList<MayerTestRunEntry>(),
-                dbExecutor, hrvService, isBound, callback
-        );
-    }
-
-    private static void proceedWithDatabaseAndPdf(final Context context,
-                                                  final SharedPreferences prefs,
-                                                  final List<DataPoint> trainingPoints,
-                                                  final List<DataPoint> testPoints,
-                                                  final String csvPath,
-                                                  final long activeProfileId,
-                                                  final String activeProfileName,
-                                                  final String workoutMode,
-                                                  final int trainingTargetX,
-                                                  final long sessionStartTime,
-                                                  final int currentPolarHr,
-                                                  final int currentSpo2,
-                                                  final double lastPstiScore,
-                                                  final double lastPstiRmssdRatio,
-                                                  final double baselineLfHf,
-                                                  final String cycleLfHfValues,
-                                                  final String mayerConvergenceSummary,
-                                                  final ExecutorService dbExecutor,
-                                                  final HrvForegroundService hrvService,
-                                                  final boolean isBound,
-                                                  final ExportCallback callback) {
-        proceedWithDatabaseAndPdf(
-                context, prefs, trainingPoints, testPoints, csvPath,
-                activeProfileId, activeProfileName, workoutMode, trainingTargetX, sessionStartTime,
-                currentPolarHr, currentSpo2, lastPstiScore, lastPstiRmssdRatio,
-                baselineLfHf, cycleLfHfValues, mayerConvergenceSummary, new ArrayList<MayerTestRunEntry>(),
-                dbExecutor, hrvService, isBound, callback
-        );
-    }
-
-    private static void proceedWithDatabaseAndPdf(final Context context,
-                                                  final SharedPreferences prefs,
-                                                  final List<DataPoint> trainingPoints,
-                                                  final List<DataPoint> testPoints,
-                                                  final String csvPath,
-                                                  final long activeProfileId,
-                                                  final String activeProfileName,
-                                                  final String workoutMode,
-                                                  final int trainingTargetX,
-                                                  final long sessionStartTime,
-                                                  final int currentPolarHr,
-                                                  final int currentSpo2,
-                                                  final double lastPstiScore,
-                                                  final double lastPstiRmssdRatio,
-                                                  final double baselineLfHf,
-                                                  final String cycleLfHfValues,
-                                                  final String mayerConvergenceSummary,
-                                                  final List<MayerTestRunEntry> mayerTestRuns,
-                                                  final ExecutorService dbExecutor,
-                                                  final HrvForegroundService hrvService,
-                                                  final boolean isBound,
-                                                  final ExportCallback callback) {
         final double lastPstiLfHfRatio = lastPstiRmssdRatio;
         if (activeProfileId == -1L) return;
 
         final List<SessionSnapshot> capturedSnapshots;
         final List<Double> serviceEmaSeries;
         final double serviceAvgEma;
-        final float sessionReferenceFmHz;
         if (isBound && hrvService != null) {
             capturedSnapshots = hrvService.flushSnapshotBuffer();
             serviceEmaSeries = hrvService.getSessionEmaSeries();
             serviceAvgEma = hrvService.getCurrentSessionAvgEma();
-            long activePeriodMs = hrvService.getModulationPeriodMs();
-            sessionReferenceFmHz = (activePeriodMs > 0L) ? (1000.0f / activePeriodMs) : DEFAULT_SESSION_FM_HZ;
         } else {
             capturedSnapshots = new ArrayList<>();
             serviceEmaSeries = new ArrayList<>();
             serviceAvgEma = 0.0;
-            sessionReferenceFmHz = DEFAULT_SESSION_FM_HZ;
         }
 
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
@@ -348,10 +195,6 @@ public class SessionExportManager {
             profileDir.mkdirs();
         }
         final String customPath = profileDir.getAbsolutePath();
-        final String finalConvergenceSummary = (mayerConvergenceSummary != null) ? mayerConvergenceSummary : "";
-        final List<MayerTestRunEntry> finalMayerTestRuns = (mayerTestRuns != null)
-                ? new ArrayList<>(mayerTestRuns)
-                : new ArrayList<MayerTestRunEntry>();
 
         dbExecutor.execute(() -> {
             try {
@@ -369,7 +212,7 @@ public class SessionExportManager {
                         String normalizedRatio = HrvSnapshotEntity.normalizeBreathRatio(
                                 snapshot.getBreathRatio(),
                                 snapshot.isPstiPhase(),
-                                snapshot.isMayerTestMode()
+                                false
                         );
                         HrvSnapshotEntity entity = new HrvSnapshotEntity(
                                 snapshot.getTimestamp(),
@@ -377,7 +220,7 @@ public class SessionExportManager {
                                 snapshot.getModulationSec(),
                                 snapshot.isPstiPhase(),
                                 snapshot.isMacroDump(),
-                                snapshot.isMayerTestMode(),
+                                false,
                                 snapshot.getSliceIndex(),
                                 snapshot.getDumpIndex(),
                                 snapshot.getBlockNumber(),
@@ -416,17 +259,14 @@ public class SessionExportManager {
                     rawReportSnapshots = entityList;
                 }
 
-                // Группируем и сортируем срезы сессии по dumpIndex и времени (без фильтрации по isMacroDump и без сортировки по id)
                 final List<HrvSnapshotEntity> reportSnapshots = groupAndSortSlicesByDumpIndexAndTime(rawReportSnapshots);
 
-                // Сводный RtRt с инверсией (100.0 - rtRtFact, диапазон 0..100%) по макродампам:
-                // сначала среднее EMA по микросрезам каждого макродампа (dumpIndex), затем усреднение по макродампам
                 final double finalRtRt = computeInvertedMacroDumpRtRtPct(reportSnapshots);
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[EXPORT_MANAGER] Итоговый RtRt (инверсия 100-value): %s",
-                            formatDisplayRtRt(100.0 - finalRtRt)));
+                            "[EXPORT_MANAGER] Итоговый RtRt (инверсия 100-value): %.2f",
+                            finalRtRt));
                 }
 
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
@@ -459,39 +299,6 @@ public class SessionExportManager {
                 );
                 long sessionId = db.sessionDao().insertSessionSync(session);
 
-                // Сопоставляем каждый снимок отчёта с актуальным значением FM из capturedSnapshots или опорной частотой сессии
-                final List<Float> snapshotFmValues = resolveSnapshotFmValues(reportSnapshots, capturedSnapshots, sessionReferenceFmHz);
-
-                // Подготавливаем значения колонки «Вдох/выдох» для каждого снимка отчёта
-                final List<String> snapshotBreathRatios = resolveSnapshotBreathRatios(reportSnapshots, capturedSnapshots);
-                if (DEBUG) {
-                    Log.d(TAG, "[EXPORT_MANAGER] Подготовлены значения Вдох/выдох для снимков отчёта: " + snapshotBreathRatios.size());
-                }
-
-                // Определяем первичную частоту теста по снимкам тестового режима (при наличии) для сопоставления по хронологии
-                final float primaryTestFrequencyHz = resolvePrimaryTestFrequencyHz(
-                        reportSnapshots,
-                        snapshotFmValues,
-                        finalMayerTestRuns,
-                        finalConvergenceSummary,
-                        sessionReferenceFmHz
-                );
-
-                // Переоценка частоты по всей хронологии сессии (LF/HF + HR + амплитуда волны пульса)
-                SessionFrequencyReevaluator reevaluator = new SessionFrequencyReevaluator();
-                final SessionFrequencyReevaluator.ReevaluationResult reevaluationResult = reevaluator.evaluate(
-                        reportSnapshots,
-                        trainingPoints,
-                        testPoints,
-                        primaryTestFrequencyHz,
-                        sessionReferenceFmHz,
-                        finalConvergenceSummary
-                );
-
-                if (callback != null && reevaluationResult != null && !reevaluationResult.shortLogMessage.isEmpty()) {
-                    callback.onLog(reevaluationResult.shortLogMessage);
-                }
-
                 List<Integer> sessionRrList = new ArrayList<>();
                 for (DataPoint dp : trainingPoints) {
                     if (dp.rrMs > 0) {
@@ -522,10 +329,6 @@ public class SessionExportManager {
 
                 android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
 
-                if (DEBUG && callback != null && (!finalConvergenceSummary.isEmpty() || !finalMayerTestRuns.isEmpty())) {
-                    callback.onLog("[EXPORT_MANAGER] Передача истории сходимости ряда в PDF-отчет (запусков=" + finalMayerTestRuns.size() + ", длина сводки=" + finalConvergenceSummary.length() + ")");
-                }
-
                 mainHandler.post(() -> PdfExporter.generateHrvPdfReport(
                         context,
                         activeProfileName,
@@ -541,11 +344,6 @@ public class SessionExportManager {
                         lastPstiScore,
                         lastPstiLfHfRatio,
                         pstiHistory,
-                        sessionReferenceFmHz,
-                        snapshotFmValues,
-                        finalConvergenceSummary,
-                        finalMayerTestRuns,
-                        reevaluationResult,
                         new PdfExporter.PdfExportCallback() {
                             @Override
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
@@ -576,10 +374,6 @@ public class SessionExportManager {
         });
     }
 
-    /**
-     * Группирует и сортирует срезы сессии по dumpIndex и времени (getTimestamp()).
-     * Не фильтрует срезы по isMacroDump и не опирается на первичный ключ id.
-     */
     private static List<HrvSnapshotEntity> groupAndSortSlicesByDumpIndexAndTime(List<HrvSnapshotEntity> source) {
         if (source == null || source.isEmpty()) {
             return new ArrayList<>();
@@ -619,10 +413,6 @@ public class SessionExportManager {
         return result;
     }
 
-    /**
-     * Вычисляет сводный RtRt (%) с инверсией (100.0 - rtRtFact, диапазон 0..100%) по макродампам:
-     * сначала среднее EMA по микросрезам каждого макродампа (dumpIndex), затем усреднение по макродампам.
-     */
     private static double computeInvertedMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
@@ -632,7 +422,6 @@ public class SessionExportManager {
         for (HrvSnapshotEntity slice : slices) {
             if (slice == null) continue;
             if (slice.isPstiPhase()) continue;
-            // Исключаем граничный маркер конца дампа (isMacroDump == true) из числа микросрезов
             if (slice.isMacroDump()) continue;
 
             double emaVal = slice.getEma();
@@ -687,164 +476,6 @@ public class SessionExportManager {
             return "";
         }
         return avgEma > 0.0 ? "+" : "-";
-    }
-
-    /**
-     * Формирует упорядоченный список значений колонки «Вдох/выдох» для каждого снимка отчёта:
-     * "--" для фазы PSTI, "1/1" для теста частоты Майера, иначе "1/1" или "1/2".
-     */
-    private static List<String> resolveSnapshotBreathRatios(
-            List<HrvSnapshotEntity> reportSnapshots,
-            List<SessionSnapshot> capturedSnapshots
-    ) {
-        List<String> ratios = new ArrayList<>();
-        if (reportSnapshots == null || reportSnapshots.isEmpty()) {
-            return ratios;
-        }
-        boolean[] used = (capturedSnapshots != null && !capturedSnapshots.isEmpty())
-                ? new boolean[capturedSnapshots.size()]
-                : null;
-
-        for (HrvSnapshotEntity entity : reportSnapshots) {
-            if (entity == null) {
-                ratios.add("1/1");
-                continue;
-            }
-            if (entity.isPstiPhase()) {
-                ratios.add("--");
-                continue;
-            }
-            if (entity.isMayerTestMode()) {
-                ratios.add("1/1");
-                continue;
-            }
-
-            String candidate = entity.getBreathRatio();
-            if (used != null) {
-                int bestIdx = -1;
-                long bestDiff = Long.MAX_VALUE;
-                for (int i = 0; i < capturedSnapshots.size(); i++) {
-                    if (used[i]) continue;
-                    SessionSnapshot snap = capturedSnapshots.get(i);
-                    if (snap.isMacroDump() != entity.isMacroDump()) continue;
-                    if (snap.getDumpIndex() != entity.getDumpIndex()) continue;
-                    long diff = Math.abs(snap.getTimestamp() - entity.getTimestamp());
-                    if (diff < bestDiff) {
-                        bestDiff = diff;
-                        bestIdx = i;
-                    }
-                }
-                if (bestIdx != -1 && bestDiff <= 5000L) {
-                    used[bestIdx] = true;
-                    candidate = capturedSnapshots.get(bestIdx).getBreathRatio();
-                }
-            }
-
-            ratios.add(HrvSnapshotEntity.normalizeBreathRatio(
-                    candidate,
-                    entity.isPstiPhase(),
-                    entity.isMayerTestMode()
-            ));
-        }
-        return ratios;
-    }
-
-    /**
-     * Извлекает первичную частоту теста Майера (в Гц), если в сессии выполнялся тест частоты.
-     * Возвращает 0f, если тест в сессии не запускался.
-     */
-    private static float resolvePrimaryTestFrequencyHz(
-            List<HrvSnapshotEntity> reportSnapshots,
-            List<Float> snapshotFmValues,
-            List<MayerTestRunEntry> mayerTestRuns,
-            String convergenceSummary,
-            float fallbackFm
-    ) {
-        boolean hasTestRun = (mayerTestRuns != null && !mayerTestRuns.isEmpty())
-                || (convergenceSummary != null && !convergenceSummary.trim().isEmpty());
-
-        float lastTestSnapshotFm = 0f;
-        if (reportSnapshots != null) {
-            for (int i = 0; i < reportSnapshots.size(); i++) {
-                HrvSnapshotEntity s = reportSnapshots.get(i);
-                if (s != null && s.isMayerTestMode()) {
-                    hasTestRun = true;
-                    if (snapshotFmValues != null && i < snapshotFmValues.size() && snapshotFmValues.get(i) > 0f) {
-                        lastTestSnapshotFm = snapshotFmValues.get(i);
-                    } else if (s.getModulationSec() > 0f) {
-                        lastTestSnapshotFm = 1.0f / s.getModulationSec();
-                    }
-                }
-            }
-        }
-
-        if (!hasTestRun) {
-            return 0f;
-        }
-        if (lastTestSnapshotFm > 0f) {
-            return lastTestSnapshotFm;
-        }
-        return (fallbackFm > 0f) ? fallbackFm : DEFAULT_SESSION_FM_HZ;
-    }
-
-    /**
-     * Подбирает для каждого снимка отчёта актуальное значение FM (в Гц) из выгруженных SessionSnapshot.
-     * При отсутствии совпадений использует опорную частоту сессии (fallbackFm / DEFAULT_SESSION_FM_HZ).
-     */
-    private static List<Float> resolveSnapshotFmValues(List<HrvSnapshotEntity> reportSnapshots,
-                                                         List<SessionSnapshot> capturedSnapshots,
-                                                         float fallbackFm) {
-        float defaultFm = (fallbackFm > 0f) ? fallbackFm : DEFAULT_SESSION_FM_HZ;
-        List<Float> result = new ArrayList<>();
-        if (reportSnapshots == null || reportSnapshots.isEmpty()) {
-            return result;
-        }
-        if (capturedSnapshots == null || capturedSnapshots.isEmpty()) {
-            for (int i = 0; i < reportSnapshots.size(); i++) {
-                result.add(defaultFm);
-            }
-            return result;
-        }
-
-        boolean[] used = new boolean[capturedSnapshots.size()];
-        for (HrvSnapshotEntity entity : reportSnapshots) {
-            int bestIdx = -1;
-            long bestDiff = Long.MAX_VALUE;
-
-            for (int i = 0; i < capturedSnapshots.size(); i++) {
-                if (used[i]) continue;
-                SessionSnapshot snap = capturedSnapshots.get(i);
-                if (snap.isMacroDump() != entity.isMacroDump()) continue;
-                if (snap.getDumpIndex() != entity.getDumpIndex()) continue;
-
-                long diff = Math.abs(snap.getTimestamp() - entity.getTimestamp());
-                if (diff < bestDiff) {
-                    bestDiff = diff;
-                    bestIdx = i;
-                }
-            }
-
-            if (bestIdx == -1) {
-                for (int i = 0; i < capturedSnapshots.size(); i++) {
-                    if (used[i]) continue;
-                    SessionSnapshot snap = capturedSnapshots.get(i);
-                    long diff = Math.abs(snap.getTimestamp() - entity.getTimestamp());
-                    if (diff < bestDiff) {
-                        bestDiff = diff;
-                        bestIdx = i;
-                    }
-                }
-            }
-
-            if (bestIdx != -1 && bestDiff <= 5000L) {
-                used[bestIdx] = true;
-                float snapFm = capturedSnapshots.get(bestIdx).getFmHz();
-                result.add(snapFm > 0f ? snapFm : defaultFm);
-            } else {
-                result.add(defaultFm);
-            }
-        }
-        return result;
     }
 
     public static void exportDatabaseBackup(Context context, File backupFile, ExecutorService dbExecutor, ExportCallback callback) {
