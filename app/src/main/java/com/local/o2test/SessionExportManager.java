@@ -230,14 +230,22 @@ public class SessionExportManager {
                                 snapshot.getCtd(),
                                 snapshot.getEma()
                         );
-                        if (entity.getBaevskySi() > 0) {
+                        boolean hasValidMetrics = snapshot.getMetrics() != null && snapshot.getMetrics().isValid;
+                        if (hasValidMetrics) {
                             entityList.add(entity);
-                            if (!snapshot.isMacroDump()) {
-                                collectedEmaValues.add(snapshot.getEma());
+                            if (!snapshot.isMacroDump() && !snapshot.isPstiPhase()) {
+                                double emaVal = snapshot.getEma();
+                                if (!Double.isNaN(emaVal) && !Double.isInfinite(emaVal)) {
+                                    collectedEmaValues.add(emaVal);
+                                }
                             }
                             if (snapshot.isMacroDump()) {
                                 dumpSnapshotsCount++;
                             }
+                        } else if (DEBUG) {
+                            Log.d(TAG, String.format(Locale.US,
+                                    "[EXPORT_MANAGER] Пропущен снимок без валидных метрик (slice=%d, dump=%d, baevskySi=%.2f)",
+                                    snapshot.getSliceIndex(), snapshot.getDumpIndex(), entity.getBaevskySi()));
                         }
                     }
 
@@ -261,15 +269,28 @@ public class SessionExportManager {
 
                 final List<HrvSnapshotEntity> reportSnapshots = groupAndSortSlicesByDumpIndexAndTime(rawReportSnapshots);
 
-                final double finalRtRt = computeInvertedMacroDumpRtRtPct(reportSnapshots);
+                List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
+
+                // Единый с экраном расчёт RtRt по серии EMA с инверсией 100 - value и форматом %.2f
+                double computedRawRtRt = Double.NaN;
+                if (!effectiveEmaSeries.isEmpty()) {
+                    computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
+                            effectiveEmaSeries,
+                            HrvCalculator.DEFAULT_RETENTION_THRESHOLD
+                    );
+                }
+                if (Double.isNaN(computedRawRtRt) || Double.isInfinite(computedRawRtRt)) {
+                    double fallbackDisplayRtRt = computeInvertedMacroDumpRtRtPct(reportSnapshots);
+                    computedRawRtRt = Double.isNaN(fallbackDisplayRtRt) ? 0.0 : (100.0 - fallbackDisplayRtRt);
+                }
+                final double finalRtRt = toDisplayRtRt(computedRawRtRt);
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[EXPORT_MANAGER] Итоговый RtRt (инверсия 100-value): %.2f",
-                            finalRtRt));
+                            "[EXPORT_MANAGER] Итоговый RtRt (единый источник, инверсия 100-value): %s",
+                            formatDisplayRtRt(computedRawRtRt)));
                 }
 
-                List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
                 double finalAvgEma = (!serviceEmaSeries.isEmpty())
                         ? serviceAvgEma
                         : calculateMeanEma(effectiveEmaSeries);
