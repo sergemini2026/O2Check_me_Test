@@ -1530,15 +1530,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             hrvService.setPresetPattern(trainingTargetX);
             hrvService.setBreathRatio("1/1");
 
+            hrvService.startSessionRecording();
+            hrvService.setCallback(createServiceCallback());
+
             if (modulationManager != null) {
                 modulationManager.applyModulation(hrvService, isBound);
             }
-
-            hrvService.startSessionRecording();
-            hrvService.setCallback(createServiceCallback());
             fixedModulationPeriodMs = hrvService.getModulationPeriodMs();
-        } else if (modulationManager != null) {
-            fixedModulationPeriodMs = modulationManager.getModulationPeriodMs();
+        } else {
+            if (DEBUG) {
+                onLog("[MONITORING_WARN] Сервис не привязан (isBound=" + isBound + ") при старте записи; пробуем привязать...");
+            }
+            startHrvForegroundService();
+            if (modulationManager != null) {
+                fixedModulationPeriodMs = modulationManager.getModulationPeriodMs();
+            }
         }
 
         if (polarManager != null) {
@@ -1676,7 +1682,16 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             polarManager.stopCollection();
         }
 
+        synchronized (sessionData) {
+            sessionData.clear();
+        }
+        synchronized (phaseBuffer) {
+            phaseBuffer.clear();
+        }
         piWindow.clear();
+        prevRrMs = 0;
+        consecutiveArtifactsCount = 0;
+        sessionStartTime = 0L;
 
         if (progressManager != null) {
             progressManager.stop();
