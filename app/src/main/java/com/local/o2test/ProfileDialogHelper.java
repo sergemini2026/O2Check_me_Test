@@ -36,8 +36,6 @@ import java.util.concurrent.ExecutorService;
 
 public class ProfileDialogHelper {
 
-    public static final float DEFAULT_MAYER_FREQUENCY_HZ = 1.0f / 12.0f; // ~0.083333336 Гц (соответствует периоду 12.0 с / 12000 мс)
-
     public interface ProfileCallback {
         void onProfileAuthorized(long profileId, String profileName);
         void onLog(String message);
@@ -131,8 +129,8 @@ public class ProfileDialogHelper {
         List<String> profileNames = new ArrayList<>();
         for (ProfileEntity p : profiles) {
             String fullName = p.getFirstName() + (TextUtils.isEmpty(p.getLastName()) ? "" : " " + p.getLastName());
-            profileNames.add(String.format(Locale.US, "ID: %d | %s | Возраст: %d | Вес: %.1fкг | FM: %.4fГц",
-                    p.getId(), fullName, p.getAge(), p.getWeightKg(), p.getFm()));
+            profileNames.add(String.format(Locale.US, "ID: %d | %s | Возраст: %d | Вес: %.1fкг",
+                    p.getId(), fullName, p.getAge(), p.getWeightKg()));
         }
 
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, profileNames) {
@@ -340,15 +338,6 @@ public class ProfileDialogHelper {
         inputDiaBp.setText(isEditMode ? String.valueOf(editingProfile.getBaselineDiastolicBp()) : "80");
         layout.addView(inputDiaBp);
 
-        // --- ИЗМЕНЕНИЕ: Поле частоты Майера (FM) переведено в режим READ-ONLY (TextView), по умолчанию 1/12 Гц (~0.0833 Гц / 12 с) ---
-        final float currentFm = isEditMode ? editingProfile.getFm() : DEFAULT_MAYER_FREQUENCY_HZ;
-        final TextView tvFmLabel = new TextView(context);
-        tvFmLabel.setText(String.format(Locale.US, "Частота Майера FM: %.4f Гц (авто)", currentFm));
-        tvFmLabel.setTextSize(14f);
-        tvFmLabel.setTextColor(0xFFAAAAAA);
-        tvFmLabel.setPadding(5, 15, 5, 10);
-        layout.addView(tvFmLabel);
-
         LinearLayout fitnessLayout = new LinearLayout(context);
         fitnessLayout.setOrientation(LinearLayout.HORIZONTAL);
         fitnessLayout.setPadding(0, 15, 0, 10);
@@ -408,17 +397,25 @@ public class ProfileDialogHelper {
             String gender = spinnerGender.getSelectedItem().toString();
             int sysBp = parseOrDefault(inputSysBp.getText().toString().trim(), 120);
             int diaBp = parseOrDefault(inputDiaBp.getText().toString().trim(), 80);
-
-            // Берем FM строго из существующего профиля или дефолтный 1/12 Гц (~0.0833 Гц) для нового профиля
-            float fm = isEditMode ? editingProfile.getFm() : DEFAULT_MAYER_FREQUENCY_HZ;
-
             String fitness = spinnerFitness.getSelectedItem().toString();
-            long profileId = isEditMode ? editingProfile.getId() : 0;
+            long profileId = isEditMode ? editingProfile.getId() : 0L;
             long createdAt = isEditMode ? editingProfile.getCreatedAt() : System.currentTimeMillis();
 
             dbExecutor.execute(() -> {
                 try {
-                    ProfileEntity profile = new ProfileEntity(profileId, firstName, lastName, age, weight, height, sysBp, diaBp, fitness, gender, fm, createdAt);
+                    ProfileEntity profile = new ProfileEntity(
+                            profileId,
+                            firstName,
+                            lastName,
+                            age,
+                            weight,
+                            height,
+                            sysBp,
+                            diaBp,
+                            fitness,
+                            gender,
+                            createdAt
+                    );
                     String fullName = firstName + (lastName.isEmpty() ? "" : " " + lastName);
 
                     if (isEditMode) {
