@@ -12,7 +12,6 @@ import android.widget.Toast;
 
 import com.local.o2test.db.AppDatabase;
 import com.local.o2test.db.entity.HrvSnapshotEntity;
-import com.local.o2test.db.entity.ProfileEntity;
 import com.local.o2test.db.entity.SessionEntity;
 
 import java.io.File;
@@ -37,6 +36,7 @@ public class SessionExportManager {
     private static final boolean DEBUG = true;
     private static final String TAG = "SessionExportManager";
     private static final String PREF_NAME = "O2AppPrefs";
+    private static final float DEFAULT_SESSION_FM_HZ = 1.0f / 12.0f; // Опорная частота сессии по умолчанию (период 12 с)
 
     public interface ExportCallback {
         void onLog(String message);
@@ -327,14 +327,18 @@ public class SessionExportManager {
         final List<SessionSnapshot> capturedSnapshots;
         final List<Double> serviceEmaSeries;
         final double serviceAvgEma;
+        final float sessionReferenceFmHz;
         if (isBound && hrvService != null) {
             capturedSnapshots = hrvService.flushSnapshotBuffer();
             serviceEmaSeries = hrvService.getSessionEmaSeries();
             serviceAvgEma = hrvService.getCurrentSessionAvgEma();
+            long activePeriodMs = hrvService.getModulationPeriodMs();
+            sessionReferenceFmHz = (activePeriodMs > 0L) ? (1000.0f / activePeriodMs) : DEFAULT_SESSION_FM_HZ;
         } else {
             capturedSnapshots = new ArrayList<>();
             serviceEmaSeries = new ArrayList<>();
             serviceAvgEma = 0.0;
+            sessionReferenceFmHz = DEFAULT_SESSION_FM_HZ;
         }
 
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
@@ -355,10 +359,6 @@ public class SessionExportManager {
                 long rawEndTime = System.currentTimeMillis();
                 long safeStartTime = Math.max(0L, sessionStartTime);
                 final long endTime = Math.max(rawEndTime, safeStartTime);
-
-                // Получаем актуальный профиль из базы для извлечения сохраненного значения FM
-                ProfileEntity profile = db.profileDao().getProfileSync(activeProfileId);
-                final float profileFm = (profile != null && profile.getFm() > 0f) ? profile.getFm() : 0.1f;
 
                 List<HrvSnapshotEntity> entityList = new ArrayList<>();
                 List<Double> collectedEmaValues = new ArrayList<>();
@@ -459,8 +459,8 @@ public class SessionExportManager {
                 );
                 long sessionId = db.sessionDao().insertSessionSync(session);
 
-                // Сопоставляем каждый снимок отчёта с актуальным значением FM из capturedSnapshots
-                final List<Float> snapshotFmValues = resolveSnapshotFmValues(reportSnapshots, capturedSnapshots, profileFm);
+                // Сопоставляем каждый снимок отчёта с актуальным значением FM из capturedSnapshots или опорной частотой сессии
+                final List<Float> snapshotFmValues = resolveSnapshotFmValues(reportSnapshots, capturedSnapshots, sessionReferenceFmHz);
 
                 // Подготавливаем значения колонки «Вдох/выдох» для каждого снимка отчёта
                 final List<String> snapshotBreathRatios = resolveSnapshotBreathRatios(reportSnapshots, capturedSnapshots);
@@ -474,7 +474,7 @@ public class SessionExportManager {
                         snapshotFmValues,
                         finalMayerTestRuns,
                         finalConvergenceSummary,
-                        profileFm
+                        sessionReferenceFmHz
                 );
 
                 // Переоценка частоты по всей хронологии сессии (LF/HF + HR + амплитуда волны пульса)
@@ -484,7 +484,7 @@ public class SessionExportManager {
                         trainingPoints,
                         testPoints,
                         primaryTestFrequencyHz,
-                        profileFm,
+                        sessionReferenceFmHz,
                         finalConvergenceSummary
                 );
 
@@ -541,7 +541,7 @@ public class SessionExportManager {
                         lastPstiScore,
                         lastPstiLfHfRatio,
                         pstiHistory,
-                        profileFm,
+                        sessionReferenceFmHz,
                         snapshotFmValues,
                         finalConvergenceSummary,
                         finalMayerTestRuns,
@@ -758,7 +758,7 @@ public class SessionExportManager {
             List<Float> snapshotFmValues,
             List<MayerTestRunEntry> mayerTestRuns,
             String convergenceSummary,
-            float profileFm
+            float fallbackFm
     ) {
         boolean hasTestRun = (mayerTestRuns != null && !mayerTestRuns.isEmpty())
                 || (convergenceSummary != null && !convergenceSummary.trim().isEmpty());
@@ -781,20 +781,20 @@ public class SessionExportManager {
         if (!hasTestRun) {
             return 0f;
         }
-        if (profileFm > 0f) {
-            return profileFm;
+        if (lastTestSnapshotFm > 0f) {
+            return lastTestSnapshotFm;
         }
-        return lastTestSnapshotFm;
+        return (fallbackFm > 0f) ? fallbackFm : DEFAULT_SESSION_FM_HZ;
     }
 
     /**
      * Подбирает для каждого снимка отчёта актуальное значение FM (в Гц) из выгруженных SessionSnapshot.
-     * При отсутствии совпадений использует опорное значение профиля (profileFm).
+     * При отсутствии совпадений использует опорную частоту сессии (fallbackFm / DEFAULT_SESSION_FM_HZ).
      */
     private static List<Float> resolveSnapshotFmValues(List<HrvSnapshotEntity> reportSnapshots,
                                                          List<SessionSnapshot> capturedSnapshots,
                                                          float fallbackFm) {
-        float defaultFm = (fallbackFm > 0f) ? fallbackFm : 0.1f;
+        float defaultFm = (fallbackFm > 0f) ? fallbackFm : DEFAULT_SESSION_FM_HZ;
         List<Float> result = new ArrayList<>();
         if (reportSnapshots == null || reportSnapshots.isEmpty()) {
             return result;
