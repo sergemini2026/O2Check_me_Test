@@ -65,9 +65,11 @@ public class HrvForegroundService extends Service {
     private final List<Integer> slidingWindowList = Collections.synchronizedList(new ArrayList<>());
     private volatile boolean isPostiTraceActive = false;
     private volatile boolean postiCompletionTriggered = false;
-    private volatile boolean isMayerTestMode = false;
 
-    // Шаг Б.5: источник правды для текущего соотношения фаз дыхательного цикла ("1/1" или "1/2")
+    // Флаг активного режима без видео- и аудио-модуляции (управляется из активности через btnTest)
+    private volatile boolean withoutModulationMode = false;
+
+    // Источник правды для текущего соотношения фаз дыхательного цикла ("1/1" или "1/2")
     private volatile String currentBreathRatio = "1/1";
 
     private final List<Integer> rsaCycleBuffer = Collections.synchronizedList(new ArrayList<>());
@@ -116,7 +118,7 @@ public class HrvForegroundService extends Service {
     private int currentAudioResId = R.raw.o2test_01;
     private volatile long currentModulationPeriodMs = DEFAULT_MODULATION_PERIOD_MS;
 
-    // Актуальное действующее/вычисленное значение частоты Майера (FM, Гц) сессии
+    // Актуальное действующее значение частоты модуляции (Гц) сессии
     private volatile float currentSessionFmHz = DEFAULT_FM_HZ;
 
     public static class QuantumContext {
@@ -152,9 +154,7 @@ public class HrvForegroundService extends Service {
         default void onCyclePhaseDiagnostic(int rrCount, int totalMs, long periodMs, String breathRatio, float startPhase, float shiftedPhase) {}
         default void onMacroDumpCompleted(int avgHr, HrvCalculator.Metrics hrv, int rrCount, QuantumContext context) {}
         default void onFirstDumpBaselineReady(float periodSec, List<Integer> validRrIntervals) {}
-        default void onMayerTestModeAutoReset() {}
         default void onMacroProgressUpdated(int rrCount, int totalCount, int currentHr, HrvCalculator.Metrics partialMetrics) {}
-        default void onMayerTestCompleted(float calculatedFm) {}
         default void onMacroRrCountChanged(int currentRrCount, int dumpIndex, boolean isPstiPhase) {}
         default void onMicroSliceCalculated(int sliceIndex, int dumpIndex, boolean isPstiPhase, HrvCalculator.Metrics metrics) {}
         default void onMicroSlicePhaseCalculated(int sliceIndex, int dumpIndex, boolean isPstiPhase, float phim) {}
@@ -322,14 +322,10 @@ public class HrvForegroundService extends Service {
     }
 
     /**
-     * Шаг Б.5: установка соотношения фаз дыхательного цикла ("1/1" или "1/2").
-     * Во время теста частоты Майера или PSTI режим остаётся в "1/1" по умолчанию.
+     * Установка соотношения фаз дыхательного цикла ("1/1" или "1/2").
      */
     public synchronized void setBreathRatio(String ratio) {
         String normalized = ("1/2".equals(ratio != null ? ratio.trim() : "")) ? "1/2" : "1/1";
-        if (isMayerTestMode && !"1/1".equals(normalized)) {
-            normalized = "1/1";
-        }
         this.currentBreathRatio = normalized;
         if (serviceAudioEngine != null) {
             serviceAudioEngine.setBreathRatio(this.currentBreathRatio);
@@ -343,29 +339,21 @@ public class HrvForegroundService extends Service {
         return currentBreathRatio;
     }
 
-    /**
-     * Шаг Б.5: при входе в тест частоты Майера принудительно переводим дыхательный цикл в "1/1".
-     * При завершении теста режим остаётся "1/1" по умолчанию (без восстановления прежнего выбора).
-     */
-    public void setMayerTestMode(boolean active) {
-        this.isMayerTestMode = active;
-        if (active) {
-            setBreathRatio("1/1");
-        } else {
-            setBreathRatio("1/1");
-        }
+    // Устанавливает признак работы без модуляции для согласования состояния сервиса, снимков и UI
+    public void setWithoutModulationMode(boolean active) {
+        this.withoutModulationMode = active;
         if (DEBUG) {
-            Log.d(TAG, "[MAYER_TEST] Режим тестирования частоты Майера в сервисе: " + active + ", breathRatio=" + currentBreathRatio);
+            Log.d(TAG, "[WITHOUT_MODULATION] Состояние режима без модуляции в сервисе: " + active);
         }
     }
 
-    public boolean isMayerTestMode() {
-        return isMayerTestMode;
+    // Возвращает актуальный признак режима без модуляции в сервисе
+    public boolean isWithoutModulationMode() {
+        return withoutModulationMode;
     }
 
     /**
-     * Установка/обновление действующего в сессии значения частоты Майера (FM, Гц)
-     * (профиль / вычисленное значение в сессии; ручная смена периода не вызывает этот метод).
+     * Установка/обновление действующего в сессии значения частоты модуляции (Гц).
      */
     public void setSessionFmHz(float fmHz) {
         this.currentSessionFmHz = (fmHz > 0f) ? fmHz : DEFAULT_FM_HZ;
@@ -438,9 +426,9 @@ public class HrvForegroundService extends Service {
     }
 
     public void adjustServicePhase(float targetPhase) {
-        if (isMayerTestMode) {
+        if (withoutModulationMode) {
             if (DEBUG) {
-                Log.d(TAG, "[MAYER_TEST] Коррекция фазы заблокирована (открытый контур активен)");
+                Log.d(TAG, "[WITHOUT_MODULATION] Коррекция фазы заблокирована в режиме без модуляции");
             }
             return;
         }
@@ -568,7 +556,7 @@ public class HrvForegroundService extends Service {
         sliceCounter = 0;
         dumpCounter = 1;
         currentBlockNumber = 0;
-        isMayerTestMode = false;
+        withoutModulationMode = false;
         currentBreathRatio = "1/1";
         latestCyclePhase = 0.0f;
 
@@ -595,7 +583,7 @@ public class HrvForegroundService extends Service {
         isRecording = false;
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
-        isMayerTestMode = false;
+        withoutModulationMode = false;
         currentBreathRatio = "1/1";
         stopAudioAndClock();
 
@@ -735,7 +723,7 @@ public class HrvForegroundService extends Service {
             // 1b. Независимые (неперекрывающиеся) окна по 150 RR для расчёта PSTI по средним
             accumulateCleanPstiWindow(rrMs, isPostiTraceActive);
 
-            // 2. Оценка фазы волны Майера по 5 циклам из 10-секундного буфера (~50 RR) - только во время тренировки
+            // 2. Оценка фазы волны по 5 циклам из 10-секундного буфера (~50 RR) - только во время тренировки
             if (!isPostiTraceActive) {
                 List<Integer> fiveCycleCopy = null;
                 int fiveCycleMsCopy = 0;
@@ -861,12 +849,9 @@ public class HrvForegroundService extends Service {
         return Math.round((float) sum / hrList.size());
     }
 
-    private String resolveSnapshotBreathRatio(boolean pstiPhase, boolean mayerTestMode) {
+    private String resolveSnapshotBreathRatio(boolean pstiPhase) {
         if (pstiPhase) {
             return "--";
-        }
-        if (mayerTestMode) {
-            return "1/1";
         }
         return "1/2".equals(currentBreathRatio) ? "1/2" : "1/1";
     }
@@ -883,12 +868,11 @@ public class HrvForegroundService extends Service {
 
                 int completedBlockNumber = currentBlockNumber;
                 boolean isTrainingCycleComplete = (!wasPstiPhase && currentBlockNumber >= trainingTargetX);
-                boolean snapshotTestMode = isMayerTestMode;
-                String snapshotBreathRatio = resolveSnapshotBreathRatio(wasPstiPhase, snapshotTestMode);
+                boolean snapshotWithoutModulation = withoutModulationMode;
+                String snapshotBreathRatio = resolveSnapshotBreathRatio(wasPstiPhase);
 
                 float macroPhase = getServiceContourPhase();
                 float currentModulationSec = currentModulationPeriodMs / 1000.0f;
-                float snapshotFmHz = currentSessionFmHz;
 
                 // Усреднённая EMA по микросрезам завершённого макродампа
                 double macroAvgEma = 0.0;
@@ -912,19 +896,18 @@ public class HrvForegroundService extends Service {
                 // Точный момент завершения макро-дампа (мастер-таймлайн Room)
                 long dumpEndTime = System.currentTimeMillis();
 
-                // Автономное формирование неизменяемого SessionSnapshot с текущим сквозным dumpIndex, актуальным FM и breathRatio
+                // Автономное формирование неизменяемого SessionSnapshot с текущим сквозным dumpIndex и breathRatio
                 SessionSnapshot dumpSnapshot = new SessionSnapshot(
                         dumpEndTime,
                         metrics,
                         currentModulationSec,
                         wasPstiPhase,
                         true,  // isMacroDump = true
-                        snapshotTestMode,
+                        snapshotWithoutModulation,
                         sliceCounter,
                         dumpCounter,
                         completedBlockNumber,
                         macroPhase,
-                        snapshotFmHz,
                         snapshotBreathRatio,
                         previousCycleDeviation,
                         currentCycleEma,
@@ -964,8 +947,8 @@ public class HrvForegroundService extends Service {
                 }
 
                 if (DEBUG) {
-                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Тест Майера: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза Майера (цикл): %.2f | FM: %.4f Hz | Ratio: %s | MacroAvgEMA: %.4f",
-                            dumpCounter, wasPstiPhase, snapshotTestMode, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotFmHz, snapshotBreathRatio, macroAvgEma));
+                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f",
+                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma));
                 }
 
                 if (callback != null) {
@@ -975,12 +958,6 @@ public class HrvForegroundService extends Service {
 
                     QuantumContext quantum = new QuantumContext(dumpCounter, completedBlockNumber, wasPstiPhase, nextIsPstiPhase, trainingTargetX, macroPhase);
                     callback.onMacroDumpCompleted(avgHr, metrics, TARGET_MACRO_RR_COUNT, quantum);
-
-                    if (snapshotTestMode) {
-                        float calculatedFm = (currentModulationPeriodMs > 0L) ? (1000.0f / currentModulationPeriodMs) : DEFAULT_FM_HZ;
-                        currentSessionFmHz = calculatedFm;
-                        callback.onMayerTestCompleted(calculatedFm);
-                    }
                 }
 
                 // Очищаем выборки микросрезов и чистых 150-RR окон при старте нового тренировочного цикла после PSTI
@@ -1004,20 +981,6 @@ public class HrvForegroundService extends Service {
 
                 if (callback != null) {
                     callback.onMacroRrCountChanged(0, dumpCounter, isPostiTraceActive);
-                }
-
-                if (snapshotTestMode) {
-                    isMayerTestMode = false;
-                    currentBreathRatio = "1/1";
-                    if (serviceAudioEngine != null) {
-                        serviceAudioEngine.setBreathRatio("1/1");
-                    }
-                    if (DEBUG) {
-                        Log.d(TAG, String.format(Locale.US, "[MAYER_TEST] Автосброс режима теста Майера после макро-дампа #%d", dumpCounter - 1));
-                    }
-                    if (callback != null) {
-                        callback.onMayerTestModeAutoReset();
-                    }
                 }
             }
         } catch (Exception e) {
@@ -1056,18 +1019,11 @@ public class HrvForegroundService extends Service {
     }
 
     private void evaluateCyclePhaseCorrection(List<Integer> cycleRrList, int totalMs) {
-        // Минимальный объем выборки для расчета фазы волн Майера — 30 RR
+        // Минимальный объем выборки для расчета фазы — 30 RR
         if (cycleRrList == null || cycleRrList.size() < 30) return;
         int rrCount = cycleRrList.size();
         long periodSnapshot = currentModulationPeriodMs;
         String ratioSnapshot = currentBreathRatio;
-
-        if (isMayerTestMode) {
-            if (DEBUG && callback != null) {
-                callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, latestCyclePhase, latestCyclePhase);
-            }
-            return;
-        }
 
         try {
             float startPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, periodSnapshot);
@@ -1153,8 +1109,7 @@ public class HrvForegroundService extends Service {
                 contourCompletedFullCycles = 0;
 
                 float phim = endContourPhase;
-                float snapshotFmHz = currentSessionFmHz;
-                String snapshotBreathRatio = resolveSnapshotBreathRatio(isPostiTraceActive, isMayerTestMode);
+                String snapshotBreathRatio = resolveSnapshotBreathRatio(isPostiTraceActive);
 
                 SessionSnapshot snapshot = new SessionSnapshot(
                         sliceTimestampMs,
@@ -1162,12 +1117,11 @@ public class HrvForegroundService extends Service {
                         currentModulationSec,
                         isPostiTraceActive,
                         false, // isMacroDump = false (микро-срез)
-                        isMayerTestMode,
+                        withoutModulationMode,
                         sliceCounter,
                         dumpCounter,
                         activeBlockNum,
                         phim,
-                        snapshotFmHz,
                         snapshotBreathRatio,
                         trendDelta,
                         currentDeviation,
