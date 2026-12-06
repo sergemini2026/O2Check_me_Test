@@ -7,25 +7,24 @@ public class SessionSnapshot {
     private final float modulationSec;
     private final boolean isPstiPhase;
     private final boolean isMacroDump;
-    private final boolean isMayerTestMode;
+    private final boolean isWithoutModulation; // true — интервал/срез собран без активной модуляции (режим «Тест» или «Тест PSTI»)
     private final int sliceIndex;
     private final int dumpIndex;
     private final int blockNumber;
     private final float phim;
-    private final float fmHz;
     private final String breathRatio;
     private final double ctp;
     private final double ctd;
     private final double ema;
 
-    // Строгий конструктор без устаревшего globalUniqueIndex (опорное значение FM по умолчанию 0.1 Гц, режим "1/1")
+    // Строгий конструктор без устаревшего globalUniqueIndex (режим "1/1")
     public SessionSnapshot(
             long timestamp,
             HrvCalculator.Metrics metrics,
             float modulationSec,
             boolean isPstiPhase,
             boolean isMacroDump,
-            boolean isMayerTestMode,
+            boolean isWithoutModulation,
             int sliceIndex,
             int dumpIndex,
             int blockNumber,
@@ -37,45 +36,11 @@ public class SessionSnapshot {
                 modulationSec,
                 isPstiPhase,
                 isMacroDump,
-                isMayerTestMode,
+                isWithoutModulation,
                 sliceIndex,
                 dumpIndex,
                 blockNumber,
                 phim,
-                0.1f,
-                "1/1",
-                0.0,
-                0.0,
-                0.0
-        );
-    }
-
-    // Расширенный конструктор с фиксацией актуального действующего значения частоты Майера (FM, Гц)
-    public SessionSnapshot(
-            long timestamp,
-            HrvCalculator.Metrics metrics,
-            float modulationSec,
-            boolean isPstiPhase,
-            boolean isMacroDump,
-            boolean isMayerTestMode,
-            int sliceIndex,
-            int dumpIndex,
-            int blockNumber,
-            float phim,
-            float fmHz
-    ) {
-        this(
-                timestamp,
-                metrics,
-                modulationSec,
-                isPstiPhase,
-                isMacroDump,
-                isMayerTestMode,
-                sliceIndex,
-                dumpIndex,
-                blockNumber,
-                phim,
-                fmHz,
                 "1/1",
                 0.0,
                 0.0,
@@ -90,12 +55,11 @@ public class SessionSnapshot {
             float modulationSec,
             boolean isPstiPhase,
             boolean isMacroDump,
-            boolean isMayerTestMode,
+            boolean isWithoutModulation,
             int sliceIndex,
             int dumpIndex,
             int blockNumber,
             float phim,
-            float fmHz,
             String breathRatio
     ) {
         this(
@@ -104,12 +68,11 @@ public class SessionSnapshot {
                 modulationSec,
                 isPstiPhase,
                 isMacroDump,
-                isMayerTestMode,
+                isWithoutModulation,
                 sliceIndex,
                 dumpIndex,
                 blockNumber,
                 phim,
-                fmHz,
                 breathRatio,
                 0.0,
                 0.0,
@@ -124,12 +87,11 @@ public class SessionSnapshot {
             float modulationSec,
             boolean isPstiPhase,
             boolean isMacroDump,
-            boolean isMayerTestMode,
+            boolean isWithoutModulation,
             int sliceIndex,
             int dumpIndex,
             int blockNumber,
             float phim,
-            float fmHz,
             String breathRatio,
             double ctp,
             double ctd
@@ -140,12 +102,11 @@ public class SessionSnapshot {
                 modulationSec,
                 isPstiPhase,
                 isMacroDump,
-                isMayerTestMode,
+                isWithoutModulation,
                 sliceIndex,
                 dumpIndex,
                 blockNumber,
                 phim,
-                fmHz,
                 breathRatio,
                 ctp,
                 ctd,
@@ -160,12 +121,11 @@ public class SessionSnapshot {
             float modulationSec,
             boolean isPstiPhase,
             boolean isMacroDump,
-            boolean isMayerTestMode,
+            boolean isWithoutModulation,
             int sliceIndex,
             int dumpIndex,
             int blockNumber,
             float phim,
-            float fmHz,
             String breathRatio,
             double ctp,
             double ctd,
@@ -176,13 +136,12 @@ public class SessionSnapshot {
         this.modulationSec = modulationSec;
         this.isPstiPhase = isPstiPhase;
         this.isMacroDump = isMacroDump;
-        this.isMayerTestMode = isMayerTestMode;
+        this.isWithoutModulation = isWithoutModulation;
         this.sliceIndex = sliceIndex;
         this.dumpIndex = dumpIndex;
         this.blockNumber = blockNumber;
         this.phim = phim;
-        this.fmHz = fmHz;
-        this.breathRatio = normalizeBreathRatio(breathRatio, isPstiPhase, isMayerTestMode);
+        this.breathRatio = normalizeBreathRatio(breathRatio, isPstiPhase);
         this.ctp = ctp;
         this.ctd = ctd;
         this.ema = ema;
@@ -190,14 +149,10 @@ public class SessionSnapshot {
 
     private static String normalizeBreathRatio(
             String rawRatio,
-            boolean isPstiPhase,
-            boolean isMayerTestMode
+            boolean isPstiPhase
     ) {
         if (isPstiPhase) {
             return "--";
-        }
-        if (isMayerTestMode) {
-            return "1/1";
         }
         if (rawRatio == null) {
             return "1/1";
@@ -242,10 +197,10 @@ public class SessionSnapshot {
     }
 
     /**
-     * Признак работы в режиме тестирования частоты Майера (открытый контур / автоподстройка отключена)
+     * Признак того, что интервал/срез собран без активной модуляции (режим «Тест» или «Тест PSTI»)
      */
-    public boolean isMayerTestMode() {
-        return isMayerTestMode;
+    public boolean isWithoutModulation() {
+        return isWithoutModulation;
     }
 
     /**
@@ -274,13 +229,6 @@ public class SessionSnapshot {
      */
     public float getPhim() {
         return phim;
-    }
-
-    /**
-     * Актуальное действующее/вычисленное значение частоты Майера (FM, Гц) на момент создания снимка
-     */
-    public float getFmHz() {
-        return fmHz;
     }
 
     /**
