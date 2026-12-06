@@ -78,153 +78,13 @@ public class PdfExporter {
             double pstiScore,
             double pstiRmssdRatio,
             List<Double> pstiHistory,
-            float profileFm,
-            PdfExportCallback callback
-    ) {
-        generateHrvPdfReport(
-                context,
-                profileName,
-                workoutMode,
-                trainingTargetX,
-                startTime,
-                endTime,
-                snapshots,
-                rawRrList,
-                trainingDataPoints,
-                testDataPoints,
-                customDirPath,
-                pstiScore,
-                pstiRmssdRatio,
-                pstiHistory,
-                profileFm,
-                new ArrayList<Float>(),
-                "",
-                new ArrayList<SessionExportManager.MayerTestRunEntry>(),
-                null,
-                callback
-        );
-    }
-
-    public static void generateHrvPdfReport(
-            Context context,
-            String profileName,
-            String workoutMode,
-            int trainingTargetX,
-            long startTime,
-            long endTime,
-            List<HrvSnapshotEntity> snapshots,
-            List<Integer> rawRrList,
-            List<DataPoint> trainingDataPoints,
-            List<DataPoint> testDataPoints,
-            String customDirPath,
-            double pstiScore,
-            double pstiRmssdRatio,
-            List<Double> pstiHistory,
-            float profileFm,
-            String mayerConvergenceSummary,
-            PdfExportCallback callback
-    ) {
-        generateHrvPdfReport(
-                context,
-                profileName,
-                workoutMode,
-                trainingTargetX,
-                startTime,
-                endTime,
-                snapshots,
-                rawRrList,
-                trainingDataPoints,
-                testDataPoints,
-                customDirPath,
-                pstiScore,
-                pstiRmssdRatio,
-                pstiHistory,
-                profileFm,
-                new ArrayList<Float>(),
-                mayerConvergenceSummary,
-                new ArrayList<SessionExportManager.MayerTestRunEntry>(),
-                null,
-                callback
-        );
-    }
-
-    public static void generateHrvPdfReport(
-            Context context,
-            String profileName,
-            String workoutMode,
-            int trainingTargetX,
-            long startTime,
-            long endTime,
-            List<HrvSnapshotEntity> snapshots,
-            List<Integer> rawRrList,
-            List<DataPoint> trainingDataPoints,
-            List<DataPoint> testDataPoints,
-            String customDirPath,
-            double pstiScore,
-            double pstiRmssdRatio,
-            List<Double> pstiHistory,
-            float profileFm,
-            List<Float> snapshotFmValues,
-            String mayerConvergenceSummary,
-            List<SessionExportManager.MayerTestRunEntry> mayerTestRuns,
-            PdfExportCallback callback
-    ) {
-        generateHrvPdfReport(
-                context,
-                profileName,
-                workoutMode,
-                trainingTargetX,
-                startTime,
-                endTime,
-                snapshots,
-                rawRrList,
-                trainingDataPoints,
-                testDataPoints,
-                customDirPath,
-                pstiScore,
-                pstiRmssdRatio,
-                pstiHistory,
-                profileFm,
-                snapshotFmValues,
-                mayerConvergenceSummary,
-                mayerTestRuns,
-                null,
-                callback
-        );
-    }
-
-    public static void generateHrvPdfReport(
-            Context context,
-            String profileName,
-            String workoutMode,
-            int trainingTargetX,
-            long startTime,
-            long endTime,
-            List<HrvSnapshotEntity> snapshots,
-            List<Integer> rawRrList,
-            List<DataPoint> trainingDataPoints,
-            List<DataPoint> testDataPoints,
-            String customDirPath,
-            double pstiScore,
-            double pstiRmssdRatio,
-            List<Double> pstiHistory,
-            float profileFm,
-            List<Float> snapshotFmValues,
-            String mayerConvergenceSummary,
-            List<SessionExportManager.MayerTestRunEntry> mayerTestRuns,
-            SessionFrequencyReevaluator.ReevaluationResult reevaluationResult,
             PdfExportCallback callback
     ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
         PdfDocument document = new PdfDocument();
         SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US);
-        final float fallbackFm = (profileFm > 0f) ? profileFm : 0.1f;
         final long safeEndTime = (endTime > 0L) ? endTime : System.currentTimeMillis();
         final long safeStartTime = (startTime > 0L) ? startTime : Math.max(0L, safeEndTime - 60000L);
-        final String safeMayerSummary = (mayerConvergenceSummary != null) ? mayerConvergenceSummary.trim() : "";
-        final List<SessionExportManager.MayerTestRunEntry> safeMayerRuns = (mayerTestRuns != null)
-                ? mayerTestRuns
-                : new ArrayList<SessionExportManager.MayerTestRunEntry>();
 
         // Сортируем и группируем срезы по dumpIndex и времени без фильтрации по isMacroDump
         final List<HrvSnapshotEntity> orderedSlices = orderSlicesByDumpIndexAndTime(snapshots);
@@ -611,23 +471,19 @@ public class PdfExporter {
             document.finishPage(pagePoincare);
 
             List<HrvSnapshotEntity> logSnapshots = new ArrayList<>();
-            List<Float> logSnapshotFmValues = new ArrayList<>();
             if (!orderedSlices.isEmpty()) {
                 Set<Integer> processedPstiDumps = new HashSet<>();
                 for (int i = 0; i < orderedSlices.size(); i++) {
                     HrvSnapshotEntity s = orderedSlices.get(i);
-                    float fmVal = resolveFmAtIndex(snapshotFmValues, i, fallbackFm);
                     if (!s.isPstiPhase()) {
                         if (!s.isMacroDump()) {
                             logSnapshots.add(s);
-                            logSnapshotFmValues.add(fmVal);
                         }
                     } else {
                         if (s.isMacroDump()) {
                             if (!processedPstiDumps.contains(s.getDumpIndex())) {
                                 processedPstiDumps.add(s.getDumpIndex());
                                 logSnapshots.add(s);
-                                logSnapshotFmValues.add(fmVal);
                             }
                         }
                     }
@@ -637,7 +493,6 @@ public class PdfExporter {
                         HrvSnapshotEntity s = orderedSlices.get(i);
                         if (!s.isPstiPhase() || s.isMacroDump()) {
                             logSnapshots.add(s);
-                            logSnapshotFmValues.add(resolveFmAtIndex(snapshotFmValues, i, fallbackFm));
                         }
                     }
                 }
@@ -646,21 +501,13 @@ public class PdfExporter {
             SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
             int rowsPerPage = 21;
             int totalLogSnapshots = logSnapshots.size();
-            Set<Integer> printedMayerRunIndices = new HashSet<>();
-            boolean printedGlobalMayerSummary = false;
-
-            TextPaint mayerAnnotationPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-            mayerAnnotationPaint.setTextSize(7.5f);
-            mayerAnnotationPaint.setColor(Color.parseColor("#831843"));
-            int annotationWidth = PAGE_WIDTH - 2 * MARGIN - 16;
 
             TextPaint logLegendPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             logLegendPaint.setTextSize(7.2f);
             logLegendPaint.setColor(Color.parseColor("#475569"));
-            String logLegendText = "Легенда: серый фон — RMSSD < 10 мс (низкая вариабельность / без когерентности); голубой градиент — дыхание 1/2; розовый фон — тест частоты Майера и фаза PSTI.";
+            String logLegendText = "Легенда: серый фон — RMSSD < 10 мс (низкая вариабельность / без когерентности); голубой градиент — дыхание 1/2; розовый фон — фаза PSTI.";
 
             List<Double> cumulativeEmaSeries = new ArrayList<>();
-            int lastLogY = 76;
             int snapshotIdx = 0;
             while (snapshotIdx < totalLogSnapshots) {
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
@@ -690,12 +537,11 @@ public class PdfExporter {
                 canvasN.drawText("SI", MARGIN + 105, startY, textPaint);
                 canvasN.drawText("IA", MARGIN + 135, startY, textPaint);
                 canvasN.drawText("PhM", MARGIN + 166, startY, textPaint);
-                canvasN.drawText("FM", MARGIN + 198, startY, textPaint);
-                canvasN.drawText("LF/HF", MARGIN + 230, startY, textPaint);
-                canvasN.drawText("TP", MARGIN + 266, startY, textPaint);
-                canvasN.drawText("CTp/CTd", MARGIN + 306, startY, textPaint);
-                canvasN.drawText("RtRt", MARGIN + 376, startY, textPaint);
-                canvasN.drawText("Модуляция", MARGIN + 422, startY, textPaint);
+                canvasN.drawText("LF/HF", MARGIN + 198, startY, textPaint);
+                canvasN.drawText("TP", MARGIN + 234, startY, textPaint);
+                canvasN.drawText("CTp/CTd", MARGIN + 274, startY, textPaint);
+                canvasN.drawText("RtRt", MARGIN + 356, startY, textPaint);
+                canvasN.drawText("Модуляция", MARGIN + 412, startY, textPaint);
 
                 strokePaint.setColor(Color.parseColor("#CBD5E1"));
                 strokePaint.setStrokeWidth(1f);
@@ -713,33 +559,23 @@ public class PdfExporter {
                     }
 
                     HrvSnapshotEntity s = logSnapshots.get(snapshotIdx);
-                    float rowFm = (snapshotIdx < logSnapshotFmValues.size() && logSnapshotFmValues.get(snapshotIdx) > 0f)
-                            ? logSnapshotFmValues.get(snapshotIdx)
-                            : fallbackFm;
                     boolean isPstiPhase = s.isPstiPhase();
-                    boolean isTestModeCurrent = s.isMayerTestMode();
 
                     boolean isPhaseChanged = (snapshotIdx == 0) || (logSnapshots.get(snapshotIdx - 1).isPstiPhase() != isPstiPhase);
-                    boolean isTestModeChanged = (snapshotIdx == 0) || (logSnapshots.get(snapshotIdx - 1).isMayerTestMode() != isTestModeCurrent);
                     boolean isNewPageStart = (rowsOnPage == 0);
 
-                    if (isPhaseChanged || isTestModeChanged || isNewPageStart) {
+                    if (isPhaseChanged || isNewPageStart) {
                         if (currentYLog + 18 > PAGE_HEIGHT - MARGIN) {
                             break;
                         }
-                        fillPaint.setColor(isTestModeCurrent ? Color.parseColor("#FCE7F3") : Color.parseColor("#E2E8F0"));
+                        fillPaint.setColor(Color.parseColor("#E2E8F0"));
                         canvasN.drawRect(MARGIN, currentYLog - 10, PAGE_WIDTH - MARGIN, currentYLog + 4, fillPaint);
 
                         textPaint.setTextSize(8.0f);
                         textPaint.setFakeBoldText(true);
                         textPaint.setColor(Color.parseColor("#0F172A"));
 
-                        String centerTitleText;
-                        if (isTestModeCurrent) {
-                            centerTitleText = "Режим тестирования частоты Майера (Открытый контур)";
-                        } else {
-                            centerTitleText = (isPstiPhase ? "Тест PSTI (Итоговый макро-дамп)" : "Тренировка (Микро-срезы)") + " — " + workoutMode;
-                        }
+                        String centerTitleText = (isPstiPhase ? "Тест PSTI (Итоговый макро-дамп)" : "Тренировка (Микро-срезы)") + " — " + workoutMode;
 
                         float textWidth = textPaint.measureText(centerTitleText);
                         float centerX = MARGIN + (PAGE_WIDTH - 2 * MARGIN - textWidth) / 2f;
@@ -747,43 +583,6 @@ public class PdfExporter {
 
                         currentYLog += 16;
                         textPaint.setFakeBoldText(false);
-
-                        if (isTestModeCurrent) {
-                            int matchedRunIdx = findMatchingMayerRunIndex(
-                                    logSnapshots, snapshotIdx, safeMayerRuns, printedMayerRunIndices
-                            );
-                            String matchedRunSummary = (matchedRunIdx != -1)
-                                    ? safeMayerRuns.get(matchedRunIdx).getConvergenceSummary()
-                                    : "";
-                            String annotationSource = !matchedRunSummary.isEmpty()
-                                    ? matchedRunSummary
-                                    : (!printedGlobalMayerSummary ? safeMayerSummary : "");
-
-                            if (!annotationSource.isEmpty()) {
-                                String annotationText = "Сходимость ряда: " + annotationSource;
-                                StaticLayout summaryLayout = StaticLayout.Builder
-                                        .obtain(annotationText, 0, annotationText.length(), mayerAnnotationPaint, annotationWidth)
-                                        .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                                        .build();
-                                int boxHeight = summaryLayout.getHeight() + 6;
-                                if (currentYLog + boxHeight + 18 <= PAGE_HEIGHT - MARGIN) {
-                                    fillPaint.setColor(Color.parseColor("#FDF2F8"));
-                                    canvasN.drawRect(MARGIN, currentYLog - 9, PAGE_WIDTH - MARGIN, currentYLog - 9 + boxHeight, fillPaint);
-
-                                    canvasN.save();
-                                    canvasN.translate(MARGIN + 8, currentYLog - 6);
-                                    summaryLayout.draw(canvasN);
-                                    canvasN.restore();
-
-                                    if (matchedRunIdx != -1) {
-                                        printedMayerRunIndices.add(matchedRunIdx);
-                                    } else {
-                                        printedGlobalMayerSummary = true;
-                                    }
-                                    currentYLog += boxHeight + 4;
-                                }
-                            }
-                        }
                     }
 
                     if (currentYLog + 18 > PAGE_HEIGHT - MARGIN) {
@@ -797,13 +596,13 @@ public class PdfExporter {
 
                     // Приоритеты заливки строки:
                     // 1) Серый фон при RMSSD < 10 мс (высший приоритет, перекрывает розовый и голубой градиент)
-                    // 2) Голубой градиент при дыхании 1/2 (вне PSTI и теста Майера)
-                    // 3) Розовый фон при тесте частоты Майера или фазе PSTI (ниже приоритета серого фона)
+                    // 2) Голубой градиент при дыхании 1/2 (вне PSTI)
+                    // 3) Розовый фон при фазе PSTI (ниже приоритета серого фона)
                     if (s.getRmssd() < 10.0) {
                         fillPaint.setColor(Color.parseColor("#E5E7EB"));
                         canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
                     } else {
-                        if (!isPstiPhase && !isTestModeCurrent && "1/2".equals(ratioLabel)) {
+                        if (!isPstiPhase && "1/2".equals(ratioLabel)) {
                             LinearGradient ratio1of2Gradient = new LinearGradient(
                                     MARGIN,
                                     rowTop,
@@ -819,7 +618,7 @@ public class PdfExporter {
                             fillPaint.setShader(previousShader);
                         }
 
-                        if (isTestModeCurrent || isPstiPhase) {
+                        if (isPstiPhase) {
                             fillPaint.setColor(Color.parseColor("#FDF2F8"));
                             canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
                         }
@@ -875,55 +674,23 @@ public class PdfExporter {
                     canvasN.drawText(String.format(Locale.US, "%.1f", s.getBaevskySi()), MARGIN + 105, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.0f%%", iaPct), MARGIN + 135, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.2f", s.getPhim()), MARGIN + 166, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.2f", rowFm), MARGIN + 198, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.2f", s.getLfHfRatio()), MARGIN + 230, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.0f", s.getTotalPower()), MARGIN + 266, currentYLog, textPaint);
-                    canvasN.drawText(ctPairText, MARGIN + 306, currentYLog, textPaint);
-                    canvasN.drawText(rtRtText, MARGIN + 376, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.1f с (%s)", modSec, ratioLabel), MARGIN + 422, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.2f", s.getLfHfRatio()), MARGIN + 198, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.0f", s.getTotalPower()), MARGIN + 234, currentYLog, textPaint);
+                    canvasN.drawText(ctPairText, MARGIN + 274, currentYLog, textPaint);
+                    canvasN.drawText(rtRtText, MARGIN + 356, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.1f с (%s)", modSec, ratioLabel), MARGIN + 412, currentYLog, textPaint);
 
                     currentYLog += 18;
                     rowsOnPage++;
                     snapshotIdx++;
                 }
 
-                lastLogY = currentYLog;
-                if (snapshotIdx < totalLogSnapshots) {
-                    document.finishPage(pageN);
-                } else {
-                    drawFrequencyReevaluationConclusion(
-                            document,
-                            pageN,
-                            currentPageNumber++,
-                            lastLogY,
-                            reevaluationResult,
-                            fallbackFm,
-                            textPaint,
-                            strokePaint,
-                            fillPaint
-                    );
-                }
-            }
-
-            if (totalLogSnapshots == 0) {
-                PdfDocument.PageInfo pageInfoConclusion = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
-                PdfDocument.Page pageConclusion = document.startPage(pageInfoConclusion);
-                drawFrequencyReevaluationConclusion(
-                        document,
-                        pageConclusion,
-                        currentPageNumber,
-                        45,
-                        reevaluationResult,
-                        fallbackFm,
-                        textPaint,
-                        strokePaint,
-                        fillPaint
-                );
+                document.finishPage(pageN);
             }
 
             if (DEBUG) {
-                Log.d(TAG, String.format(Locale.US, "[PDF_EXPORTER] Сформирован отчёт: срезов в логе=%d, запусков теста Майера=%d",
-                        totalLogSnapshots, safeMayerRuns.size()));
+                Log.d(TAG, String.format(Locale.US, "[PDF_EXPORTER] Сформирован отчёт: срезов в логе=%d",
+                        totalLogSnapshots));
             }
 
             String fileName = "HRV_Report_" + System.currentTimeMillis() + ".pdf";
@@ -1053,161 +820,6 @@ public class PdfExporter {
             return 0.0;
         }
         return rtRtFact;
-    }
-
-    /**
-     * Отрисовывает раздел 7 ("Заключение по частоте сессии") после раздела 6 ("Хронологический лог сессии")
-     * с переносом текста через StaticLayout и безопасным переносом на новую страницу при нехватке места.
-     */
-    private static void drawFrequencyReevaluationConclusion(
-            PdfDocument document,
-            PdfDocument.Page currentPage,
-            int nextPageNumber,
-            int startY,
-            SessionFrequencyReevaluator.ReevaluationResult result,
-            float fallbackFm,
-            Paint textPaint,
-            Paint strokePaint,
-            Paint fillPaint
-    ) {
-        float finalFreqHz = (result != null && result.finalFrequencyHz > 0f)
-                ? result.finalFrequencyHz
-                : fallbackFm;
-        float finalPeriodSec = (result != null && result.finalPeriodSec > 0f)
-                ? result.finalPeriodSec
-                : (1.0f / finalFreqHz);
-        boolean isReevaluated = (result != null && result.reevaluatedFromTest);
-        String comparisonLine = (result != null && result.comparisonLabel != null && !result.comparisonLabel.isEmpty())
-                ? result.comparisonLabel
-                : String.format(Locale.US, "по хронологии: %.2f Гц (%.1f с)", finalFreqHz, finalPeriodSec);
-        String reasonText = (result != null && result.reasoningSummary != null && !result.reasoningSummary.isEmpty())
-                ? result.reasoningSummary
-                : String.format(Locale.US, "Итоговая частота сессии по хронологии: %.2f Гц (%.1f с).", finalFreqHz, finalPeriodSec);
-
-        TextPaint headerPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        headerPaint.setTextSize(10.5f);
-        headerPaint.setFakeBoldText(true);
-        headerPaint.setColor(Color.parseColor("#0F172A"));
-
-        TextPaint badgePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        badgePaint.setTextSize(9.0f);
-        badgePaint.setFakeBoldText(true);
-        badgePaint.setColor(isReevaluated ? Color.parseColor("#9D174D") : Color.parseColor("#0369A1"));
-
-        TextPaint bodyPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        bodyPaint.setTextSize(8.5f);
-        bodyPaint.setColor(Color.parseColor("#1E293B"));
-
-        int contentWidth = PAGE_WIDTH - 2 * MARGIN - 16;
-        String headline = isReevaluated
-                ? String.format(Locale.US, "Итоговая (переоценённая) частота: %.2f Гц (период %.1f с)", finalFreqHz, finalPeriodSec)
-                : String.format(Locale.US, "Итоговая частота по хронологии: %.2f Гц (период %.1f с)", finalFreqHz, finalPeriodSec);
-        String reasonLabel = "Причина переоценки: " + reasonText;
-
-        StaticLayout badgeLayout = StaticLayout.Builder
-                .obtain(headline + "  |  " + comparisonLine, 0, (headline + "  |  " + comparisonLine).length(), badgePaint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .build();
-
-        StaticLayout reasonLayout = StaticLayout.Builder
-                .obtain(reasonLabel, 0, reasonLabel.length(), bodyPaint, contentWidth)
-                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                .build();
-
-        int boxHeight = 10 + badgeLayout.getHeight() + 6 + reasonLayout.getHeight() + 10;
-        int sectionTitleHeight = 18;
-
-        Canvas targetCanvas = currentPage.getCanvas();
-        PdfDocument.Page targetPage = currentPage;
-        int y = startY + 8;
-
-        if (y + sectionTitleHeight + boxHeight > PAGE_HEIGHT - MARGIN) {
-            document.finishPage(currentPage);
-            PdfDocument.PageInfo newPageInfo = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, nextPageNumber).create();
-            targetPage = document.startPage(newPageInfo);
-            targetCanvas = targetPage.getCanvas();
-            targetCanvas.drawColor(Color.WHITE);
-            y = 45;
-        }
-
-        textPaint.setColor(Color.parseColor("#0F172A"));
-        textPaint.setTextSize(11f);
-        textPaint.setFakeBoldText(true);
-        targetCanvas.drawText("7. Заключение по частоте сессии", MARGIN, y, textPaint);
-        y += 8;
-
-        fillPaint.setColor(isReevaluated ? Color.parseColor("#FDF2F8") : Color.parseColor("#F8FAFC"));
-        targetCanvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + boxHeight, fillPaint);
-
-        strokePaint.setColor(isReevaluated ? Color.parseColor("#DB2777") : Color.parseColor("#0284C7"));
-        strokePaint.setStrokeWidth(1f);
-        targetCanvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + boxHeight, strokePaint);
-
-        targetCanvas.save();
-        targetCanvas.translate(MARGIN + 8, y + 8);
-        badgeLayout.draw(targetCanvas);
-        targetCanvas.restore();
-
-        targetCanvas.save();
-        targetCanvas.translate(MARGIN + 8, y + 14 + badgeLayout.getHeight());
-        reasonLayout.draw(targetCanvas);
-        targetCanvas.restore();
-
-        document.finishPage(targetPage);
-    }
-
-    private static float resolveFmAtIndex(List<Float> snapshotFmValues, int index, float fallbackFm) {
-        if (snapshotFmValues != null && index >= 0 && index < snapshotFmValues.size()) {
-            Float val = snapshotFmValues.get(index);
-            if (val != null && val > 0f) {
-                return val;
-            }
-        }
-        return fallbackFm;
-    }
-
-    /**
-     * Подбирает индекс наиболее подходящего запуска теста Майера для текущего блока/фрагмента
-     * тестирования в разделе 6 с учётом близости по времени.
-     */
-    private static int findMatchingMayerRunIndex(
-            List<HrvSnapshotEntity> logSnapshots,
-            int blockStartIndex,
-            List<SessionExportManager.MayerTestRunEntry> mayerTestRuns,
-            Set<Integer> printedRunIndices
-    ) {
-        if (mayerTestRuns == null || mayerTestRuns.isEmpty() || logSnapshots == null || blockStartIndex >= logSnapshots.size()) {
-            return -1;
-        }
-
-        long blockStartTs = logSnapshots.get(blockStartIndex).getTimestamp();
-        long blockEndTs = blockStartTs;
-        int idx = blockStartIndex;
-        while (idx < logSnapshots.size() && logSnapshots.get(idx).isMayerTestMode()) {
-            blockEndTs = logSnapshots.get(idx).getTimestamp();
-            idx++;
-        }
-
-        long marginMs = 15000L;
-        int bestRunIdx = -1;
-        long bestScore = Long.MAX_VALUE;
-
-        for (int i = 0; i < mayerTestRuns.size(); i++) {
-            if (printedRunIndices.contains(i)) continue;
-            SessionExportManager.MayerTestRunEntry run = mayerTestRuns.get(i);
-            if (run.getConvergenceSummary().isEmpty()) continue;
-
-            boolean overlaps = (run.getEndTimeMs() + marginMs >= blockStartTs) && (run.getStartTimeMs() - marginMs <= blockEndTs);
-            long centerDiff = Math.abs(((run.getStartTimeMs() + run.getEndTimeMs()) / 2L) - ((blockStartTs + blockEndTs) / 2L));
-            long score = overlaps ? centerDiff : (centerDiff + 1_000_000_000L);
-
-            if (score < bestScore) {
-                bestScore = score;
-                bestRunIdx = i;
-            }
-        }
-
-        return bestRunIdx;
     }
 
     private static void copyFile(File src, File dst) throws IOException {
