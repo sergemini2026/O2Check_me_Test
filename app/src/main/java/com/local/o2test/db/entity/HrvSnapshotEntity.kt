@@ -27,7 +27,7 @@ data class HrvSnapshotEntity(
     val artifactPct: Double,
     val isPstiPhase: Boolean = false,
     val isMacroDump: Boolean = false,        // false — микро-срез, true — макро-дамп
-    val isMayerTestMode: Boolean = false,
+    val isWithoutModulation: Boolean = false, // true — интервал/срез собран в отсутствие модуляции (режим «Тест» или «Тест PSTI»)
     val sliceIndex: Int = 0,                // Порядковый номер микро-среза
     val dumpIndex: Int = 0,                 // Порядковый номер макро-дампа
     val blockNumber: Int = 1,
@@ -43,7 +43,7 @@ data class HrvSnapshotEntity(
         modulationSec: Float,
         isPstiPhase: Boolean,
         isMacroDump: Boolean,
-        isMayerTestMode: Boolean,
+        isWithoutModulation: Boolean,
         sliceIndex: Int,
         dumpIndex: Int,
         blockNumber: Int,
@@ -54,7 +54,7 @@ data class HrvSnapshotEntity(
         modulationSec = modulationSec,
         isPstiPhase = isPstiPhase,
         isMacroDump = isMacroDump,
-        isMayerTestMode = isMayerTestMode,
+        isWithoutModulation = isWithoutModulation,
         sliceIndex = sliceIndex,
         dumpIndex = dumpIndex,
         blockNumber = blockNumber,
@@ -71,7 +71,7 @@ data class HrvSnapshotEntity(
         modulationSec: Float,
         isPstiPhase: Boolean,
         isMacroDump: Boolean,
-        isMayerTestMode: Boolean,
+        isWithoutModulation: Boolean,
         sliceIndex: Int,
         dumpIndex: Int,
         blockNumber: Int,
@@ -83,7 +83,7 @@ data class HrvSnapshotEntity(
         modulationSec = modulationSec,
         isPstiPhase = isPstiPhase,
         isMacroDump = isMacroDump,
-        isMayerTestMode = isMayerTestMode,
+        isWithoutModulation = isWithoutModulation,
         sliceIndex = sliceIndex,
         dumpIndex = dumpIndex,
         blockNumber = blockNumber,
@@ -100,7 +100,7 @@ data class HrvSnapshotEntity(
         modulationSec: Float,
         isPstiPhase: Boolean,
         isMacroDump: Boolean,
-        isMayerTestMode: Boolean,
+        isWithoutModulation: Boolean,
         sliceIndex: Int,
         dumpIndex: Int,
         blockNumber: Int,
@@ -114,7 +114,7 @@ data class HrvSnapshotEntity(
         modulationSec = modulationSec,
         isPstiPhase = isPstiPhase,
         isMacroDump = isMacroDump,
-        isMayerTestMode = isMayerTestMode,
+        isWithoutModulation = isWithoutModulation,
         sliceIndex = sliceIndex,
         dumpIndex = dumpIndex,
         blockNumber = blockNumber,
@@ -131,7 +131,7 @@ data class HrvSnapshotEntity(
         modulationSec: Float,
         isPstiPhase: Boolean,
         isMacroDump: Boolean,
-        isMayerTestMode: Boolean,
+        isWithoutModulation: Boolean,
         sliceIndex: Int,
         dumpIndex: Int,
         blockNumber: Int,
@@ -160,12 +160,12 @@ data class HrvSnapshotEntity(
         artifactPct = m.artifactPct,
         isPstiPhase = isPstiPhase,
         isMacroDump = isMacroDump,
-        isMayerTestMode = isMayerTestMode,
+        isWithoutModulation = isWithoutModulation,
         sliceIndex = sliceIndex,
         dumpIndex = dumpIndex,
         blockNumber = blockNumber,
         phim = phim,
-        breathRatio = normalizeBreathRatio(breathRatio, isPstiPhase, isMayerTestMode),
+        breathRatio = normalizeBreathRatio(breathRatio, isPstiPhase),
         ctp = ctp,
         ctd = ctd,
         ema = ema
@@ -175,14 +175,10 @@ data class HrvSnapshotEntity(
         @JvmStatic
         fun normalizeBreathRatio(
             rawRatio: String?,
-            isPstiPhase: Boolean,
-            isMayerTestMode: Boolean
+            isPstiPhase: Boolean
         ): String {
             if (isPstiPhase) {
                 return "--"
-            }
-            if (isMayerTestMode) {
-                return "1/1"
             }
             if (rawRatio == null) {
                 return "1/1"
