@@ -1229,6 +1229,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
         String cycleLfHfStr = sb.toString();
 
+        // Передаём 18 аргументов строго по актуальной сигнатуре SessionExportManager.saveSessionAutomatically
         SessionExportManager.saveSessionAutomatically(
                 this,
                 getSharedPreferences(PREF_NAME, MODE_PRIVATE),
@@ -1244,8 +1245,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 lastPstiLfHfRatio,
                 baselineLfHf,
                 cycleLfHfStr,
-                "",
-                Collections.emptyList(),
                 dbExecutor,
                 hrvService,
                 isBound,
