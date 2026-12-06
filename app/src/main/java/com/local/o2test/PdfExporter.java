@@ -261,9 +261,9 @@ public class PdfExporter {
             }
         }
 
-        // Сводный RtRt с инверсией (100.0 - rtRtFact, 0..100%) по макродампам:
-        // сначала среднее EMA по микросрезам каждого dumpIndex, затем усреднение по макродампам
-        final double summaryInvertedRtRtPct = computeSummaryInvertedRtRtPct(orderedSlices);
+        // Фактический RtRt по макродампам (сначала среднее EMA по микросрезам каждого dumpIndex, затем расчёт по макродампам),
+        // при выводе применяется инверсия 100 - value и формат %.2f
+        final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -322,7 +322,7 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
-            String summaryRtRtDisplay = formatDisplayRtRt(100.0 - summaryInvertedRtRtPct);
+            String summaryRtRtDisplay = formatDisplayRtRt(summaryRawRtRtFactPct);
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Удержания когерентности (0 - 100%)");
             drawMetricRow(canvas1, 112, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
@@ -1001,10 +1001,10 @@ public class PdfExporter {
     }
 
     /**
-     * Вычисляет сводный RtRt (%) с инверсией (100.0 - rtRtFact, 0..100%) по макродампам:
-     * сначала среднее EMA по микросрезам каждого dumpIndex, затем усреднение по макродампам.
+     * Вычисляет базовый RtRt (%) по макродампам:
+     * сначала среднее EMA по микросрезам каждого dumpIndex, затем расчёт по макродампам.
      */
-    private static double computeSummaryInvertedRtRtPct(List<HrvSnapshotEntity> slices) {
+    private static double computeSummaryRawRtRtFactPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
         }
@@ -1052,7 +1052,7 @@ public class PdfExporter {
         if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
             return 0.0;
         }
-        return toDisplayRtRt(rtRtFact);
+        return rtRtFact;
     }
 
     /**
