@@ -81,11 +81,21 @@ public class HrvForegroundService extends Service {
     private int rsaCycleChunkCount = 0;
     private volatile float latestCyclePhase = 0.0f;
 
+    // Единый lock для синхронизации фазы и монотонного счётчика оборотов контура между потоками
+    private final Object contourLock = new Object();
+
     // Состояние фазового контура сервиса (N_fact, N_exp, IA, CTp/CTd, EMA, локальный сброс на макродампе и сквозной ряд сессии)
     private long lastMicroSliceTimestampMs = 0L;
     private float lastMicroContourPhase = 0.0f;
     private boolean hasMicroContourBaseline = false;
     private int contourCompletedFullCycles = 0;
+    // Монотонный счётчик всех полных оборотов фазового контура за текущую сессию
+    private int contourTotalFullCycles = 0;
+    // Значение монотонного счётчика оборотов на границе предыдущего микросреза
+    private int lastMicroSliceTotalCycles = 0;
+    // Признак активного/запущенного фазового контура
+    private volatile boolean contourActive = false;
+
     private volatile double currentTrendDelta = 0.0;
     private volatile double currentCycleEma = 0.0;
     private volatile double previousCycleDeviation = 0.0;
@@ -423,6 +433,16 @@ public class HrvForegroundService extends Service {
 
         serviceMasterClock.setBaseDurationMs(currentModulationPeriodMs);
         serviceMasterClock.start(initialPhase);
+
+        synchronized (contourLock) {
+            float normStart = normalizePhase01(initialPhase);
+            lastMicroContourPhase = normStart;
+            latestCyclePhase = normStart;
+            hasMicroContourBaseline = true;
+            lastMicroSliceTotalCycles = contourTotalFullCycles;
+            lastMicroSliceTimestampMs = System.currentTimeMillis();
+            contourActive = true;
+        }
     }
 
     public void adjustServicePhase(float targetPhase) {
@@ -437,13 +457,18 @@ public class HrvForegroundService extends Service {
         if (normalized < 0f) {
             normalized += 1.0f;
         }
-        latestCyclePhase = normalized;
+        synchronized (contourLock) {
+            latestCyclePhase = normalized;
+        }
         if (serviceMasterClock != null) {
             serviceMasterClock.adjustPhase(normalized);
         }
     }
 
     public void stopAudioAndClock() {
+        synchronized (contourLock) {
+            contourActive = false;
+        }
         if (serviceMasterClock != null) {
             serviceMasterClock.stop();
             serviceMasterClock = null;
@@ -470,30 +495,40 @@ public class HrvForegroundService extends Service {
         if (clock != null && clock.isRunning()) {
             return normalizePhase01(clock.getCurrentPhaseValue());
         }
-        return normalizePhase01(latestCyclePhase);
+        synchronized (contourLock) {
+            return normalizePhase01(latestCyclePhase);
+        }
     }
 
     private void updateContourPhaseTracking(float phase) {
         float norm = normalizePhase01(phase);
-        if (hasMicroContourBaseline) {
-            float prev = normalizePhase01(lastMicroContourPhase);
-            // Фиксируем пересечение нулевой границы контура (переход в новый оборот фазы)
-            if (prev - norm > 0.5f) {
-                contourCompletedFullCycles++;
+        synchronized (contourLock) {
+            if (hasMicroContourBaseline) {
+                float prev = normalizePhase01(lastMicroContourPhase);
+                // Фиксируем пересечение нулевой границы контура (монотонный счётчик оборотов)
+                if (prev - norm > 0.5f) {
+                    contourTotalFullCycles++;
+                    contourCompletedFullCycles = contourTotalFullCycles;
+                }
             }
+            lastMicroContourPhase = norm;
+            latestCyclePhase = norm;
+            hasMicroContourBaseline = true;
         }
-        lastMicroContourPhase = norm;
-        latestCyclePhase = norm;
-        hasMicroContourBaseline = true;
     }
 
     private void resetCycleMetricsState() {
         long now = System.currentTimeMillis();
         float startPhase = getServiceContourPhase();
-        lastMicroSliceTimestampMs = now;
-        lastMicroContourPhase = startPhase;
-        hasMicroContourBaseline = true;
-        contourCompletedFullCycles = 0;
+        synchronized (contourLock) {
+            lastMicroSliceTimestampMs = now;
+            lastMicroContourPhase = startPhase;
+            hasMicroContourBaseline = true;
+            contourCompletedFullCycles = 0;
+            contourTotalFullCycles = 0;
+            lastMicroSliceTotalCycles = 0;
+            contourActive = false;
+        }
         currentTrendDelta = 0.0;
         currentCycleEma = 0.0;
         previousCycleDeviation = 0.0;
@@ -558,7 +593,9 @@ public class HrvForegroundService extends Service {
         currentBlockNumber = 0;
         withoutModulationMode = false;
         currentBreathRatio = "1/1";
-        latestCyclePhase = 0.0f;
+        synchronized (contourLock) {
+            latestCyclePhase = 0.0f;
+        }
 
         float effectiveFmHz = (currentSessionFmHz > 0f) ? currentSessionFmHz : DEFAULT_FM_HZ;
         long derivedPeriodMs = Math.round(1000.0f / effectiveFmHz);
@@ -570,7 +607,9 @@ public class HrvForegroundService extends Service {
         long now = System.currentTimeMillis();
         currentDumpStartTime = now;
         resetCycleMetricsState();
-        lastMicroSliceTimestampMs = now;
+        synchronized (contourLock) {
+            lastMicroSliceTimestampMs = now;
+        }
 
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
@@ -586,6 +625,13 @@ public class HrvForegroundService extends Service {
         withoutModulationMode = false;
         currentBreathRatio = "1/1";
         stopAudioAndClock();
+
+        synchronized (contourLock) {
+            contourActive = false;
+            contourCompletedFullCycles = 0;
+            contourTotalFullCycles = 0;
+            lastMicroSliceTotalCycles = 0;
+        }
 
         synchronized (slidingWindowList) {
             if (slidingWindowList.size() >= 16 && counterSinceLastProcess > 0) {
@@ -1028,7 +1074,9 @@ public class HrvForegroundService extends Service {
         try {
             float startPhase = MayerWaveAnalyzer.calculateInitialPhase(cycleRrList, periodSnapshot);
             float shiftedPhase = shiftPhaseToWindowEnd(startPhase, totalMs, periodSnapshot);
-            latestCyclePhase = shiftedPhase;
+            synchronized (contourLock) {
+                latestCyclePhase = shiftedPhase;
+            }
             if (DEBUG && callback != null) {
                 callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, startPhase, shiftedPhase);
             }
@@ -1055,12 +1103,34 @@ public class HrvForegroundService extends Service {
                 }
 
                 long sliceTimestampMs = System.currentTimeMillis();
-                float endContourPhase = getServiceContourPhase();
+                float endContourPhase;
+                int fullCyclesInSlice;
+                float startContourPhase;
+                long windowDurationMs;
+                boolean isContourReady;
 
-                if (!hasMicroContourBaseline) {
+                synchronized (contourLock) {
+                    endContourPhase = getServiceContourPhase();
+                    if (!hasMicroContourBaseline) {
+                        lastMicroSliceTimestampMs = sliceTimestampMs;
+                        lastMicroContourPhase = endContourPhase;
+                        lastMicroSliceTotalCycles = contourTotalFullCycles;
+                        hasMicroContourBaseline = true;
+                    }
+
+                    startContourPhase = normalizePhase01(lastMicroContourPhase);
+                    windowDurationMs = Math.max(0L, sliceTimestampMs - lastMicroSliceTimestampMs);
+
+                    // Монотонное приращение полных циклов между границами соседних микросрезов
+                    fullCyclesInSlice = Math.max(0, contourTotalFullCycles - lastMicroSliceTotalCycles);
+
                     lastMicroSliceTimestampMs = sliceTimestampMs;
                     lastMicroContourPhase = endContourPhase;
-                    hasMicroContourBaseline = true;
+                    lastMicroSliceTotalCycles = contourTotalFullCycles;
+                    contourCompletedFullCycles = contourTotalFullCycles;
+
+                    MasterClock clock = serviceMasterClock;
+                    isContourReady = contourActive && (clock != null && clock.isRunning());
                 }
 
                 double nExp = 0.0;
@@ -1069,13 +1139,9 @@ public class HrvForegroundService extends Service {
                 double currentDeviation = 0.0;
                 double trendDelta = 0.0;
 
-                if (!isPostiTraceActive) {
-                    float startContourPhase = normalizePhase01(lastMicroContourPhase);
-                    long windowDurationMs = Math.max(0L, sliceTimestampMs - lastMicroSliceTimestampMs);
-                    int fullCycles = Math.max(0, contourCompletedFullCycles);
-
+                if (!isPostiTraceActive && isContourReady) {
                     nExp = HrvCalculator.calculateExpectedCycles(windowDurationMs, currentModulationPeriodMs);
-                    nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCycles);
+                    nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCyclesInSlice);
                     cycleIaPct = HrvCalculator.calculateCycleAttractorIndexPercent(nFact, nExp);
                     currentDeviation = HrvCalculator.calculateCycleDeviation(nFact, nExp);
                     trendDelta = hasPreviousCycleDeviation ? (currentDeviation - previousCycleDeviation) : 0.0;
@@ -1101,12 +1167,10 @@ public class HrvForegroundService extends Service {
                     currentTrendDelta = 0.0;
                     previousCycleDeviation = 0.0;
                     hasPreviousCycleDeviation = false;
-                    currentCycleEma = 0.0;
+                    if (isPostiTraceActive) {
+                        currentCycleEma = 0.0;
+                    }
                 }
-
-                lastMicroSliceTimestampMs = sliceTimestampMs;
-                lastMicroContourPhase = endContourPhase;
-                contourCompletedFullCycles = 0;
 
                 float phim = endContourPhase;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(isPostiTraceActive);
@@ -1133,8 +1197,8 @@ public class HrvForegroundService extends Service {
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
-                            sliceCounter, dumpCounter, isPostiTraceActive, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
+                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b, contourReady=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
+                            sliceCounter, dumpCounter, isPostiTraceActive, isContourReady, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
                 }
 
                 if (callback != null) {
