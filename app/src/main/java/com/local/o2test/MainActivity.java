@@ -24,9 +24,6 @@ import android.text.style.AlignmentSpan;
 import android.widget.ScrollView;
 import android.widget.Toast;
 
-import com.local.o2test.db.AppDatabase;
-import com.local.o2test.db.entity.ProfileEntity;
-
 import org.json.JSONObject;
 
 import java.io.File;
@@ -434,24 +431,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (isSessionUdpActive) {
             sendUdpTelemetryPacketNow();
-        }
-
-        if (activeProfileId != -1L) {
-            dbExecutor.execute(() -> {
-                try {
-                    AppDatabase db = AppDatabase.getInstance(MainActivity.this);
-                    ProfileEntity profile = db.profileDao().getProfileSync(activeProfileId);
-                    if (profile != null) {
-                        profile.setFm(calculatedFm);
-                        db.profileDao().updateProfileSync(profile);
-                        if (DEBUG) {
-                            onLog(String.format(Locale.US, "[БД] Паспортный FM (%.4f Hz) сохранен в профиль ID: %d", calculatedFm, activeProfileId));
-                        }
-                    }
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            });
         }
     }
 
@@ -1557,41 +1536,24 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 updateAttractorIndexDisplay("--");
                 updateMetricsDisplay("--", "--", "--", "--");
                 updatePhimIndexDisplay("--");
+                updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", DEFAULT_FM_HZ));
                 updateRightPanelStatus();
 
-                // Шаг 6: Автоматическая инициализация сессии, статуса и пейсера по сохраненному в профиле FM
-                dbExecutor.execute(() -> {
-                    try {
-                        AppDatabase db = AppDatabase.getInstance(MainActivity.this);
-                        ProfileEntity profile = db.profileDao().getProfileSync(profileId);
-                        final float profileFm = (profile != null && profile.getFm() > 0f) ? profile.getFm() : DEFAULT_FM_HZ;
+                if (modulationManager != null) {
+                    modulationManager.setModulationFrequencyHz(DEFAULT_FM_HZ);
+                    modulationManager.applyModulation(hrvService, isBound);
+                }
+                if (isBound && hrvService != null) {
+                    hrvService.setSessionFmHz(DEFAULT_FM_HZ);
+                }
+                if (ui != null && ui.pacerView != null && modulationManager != null) {
+                    ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
+                }
+                updatePacerPeriodRegulatorState();
 
-                        runOnUiThread(() -> {
-                            // Обновляем строку статуса (FM в скобках, Hz снаружи)
-                            updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", profileFm));
-
-                            // Переводим менеджер модуляции и указатель пейсера на значение профиля
-                            modulationManager.setModulationFrequencyHz(profileFm);
-                            modulationManager.applyModulation(hrvService, isBound);
-                            if (isBound && hrvService != null) {
-                                hrvService.setSessionFmHz(profileFm);
-                            }
-                            if (ui.pacerView != null) {
-                                ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
-                            }
-                            updatePacerPeriodRegulatorState();
-
-                            if (DEBUG) {
-                                onLog(String.format(Locale.US, "[ПРОФИЛЬ] Инициализирован FM из базы: %.4f Hz", profileFm));
-                            }
-                            if (isSessionUdpActive) {
-                                sendUdpTelemetryPacketNow();
-                            }
-                        });
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
-                });
+                if (isSessionUdpActive) {
+                    sendUdpTelemetryPacketNow();
+                }
 
                 if (DEBUG) {
                     onLog("[GATEKEEPER] Активный профиль авторизован: " + profileName + " (ID: " + profileId + ")");
@@ -1932,39 +1894,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updatePhimIndexDisplay("--");
 
         if (isProfileAuthorized && activeProfileId != -1L) {
-            dbExecutor.execute(() -> {
-                try {
-                    AppDatabase db = AppDatabase.getInstance(MainActivity.this);
-                    ProfileEntity profile = db.profileDao().getProfileSync(activeProfileId);
-                    final float profileFm = (profile != null && profile.getFm() > 0f) ? profile.getFm() : DEFAULT_FM_HZ;
-
-                    runOnUiThread(() -> {
-                        if (isFinishing() || isDestroyed() || isRecording || ui == null) {
-                            return;
-                        }
-                        updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", profileFm));
-                        if (modulationManager != null) {
-                            modulationManager.setModulationFrequencyHz(profileFm);
-                            modulationManager.applyModulation(hrvService, isBound);
-                        }
-                        if (isBound && hrvService != null) {
-                            hrvService.setSessionFmHz(profileFm);
-                        }
-                        if (ui.pacerView != null && modulationManager != null) {
-                            ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
-                        }
-                        updatePacerPeriodRegulatorState();
-                        updatePresetButtonsState();
-                        sendUdpTelemetryPacketNow();
-                    });
-                } catch (Exception e) {
-                    e.printStackTrace();
-                }
-            });
+            updateMayerFrequencyIndexDisplay(String.format(Locale.US, "%.4f", DEFAULT_FM_HZ));
+            if (modulationManager != null) {
+                modulationManager.setModulationFrequencyHz(DEFAULT_FM_HZ);
+                modulationManager.applyModulation(hrvService, isBound);
+            }
+            if (isBound && hrvService != null) {
+                hrvService.setSessionFmHz(DEFAULT_FM_HZ);
+            }
+            if (ui != null && ui.pacerView != null && modulationManager != null) {
+                ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
+            }
         } else {
             updateMayerFrequencyIndexDisplay("--");
-            sendUdpTelemetryPacketNow();
         }
+        sendUdpTelemetryPacketNow();
 
         if (ui.btnHeart != null) {
             ui.btnHeart.setAlpha(isProfileAuthorized && isTrainingSelected ? 1.0f : 0.5f);
