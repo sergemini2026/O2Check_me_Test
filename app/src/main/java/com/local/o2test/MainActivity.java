@@ -172,21 +172,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     };
 
-    private static double toDisplayRtRt(double rawRtRt) {
-        if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
-            return Double.NaN;
-        }
-        return Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
-    }
-
-    private static String formatDisplayRtRt(double rawRtRt) {
-        double displayValue = toDisplayRtRt(rawRtRt);
-        if (Double.isNaN(displayValue) || Double.isInfinite(displayValue)) {
-            return "--";
-        }
-        return String.format(Locale.US, "%.2f", displayValue);
-    }
-
     private static SpannableString getCenteredTitle(String title) {
         SpannableString s = new SpannableString(title);
         s.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), 0, s.length(), 0);
@@ -372,8 +357,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
-     * Вычисление отображаемого RtRt с инверсией границ 0 и 100 (100.0 - rawRtRt)
-     * в диапазоне [0.0; 100.0] по накопленной серии EMA в HrvForegroundService.
+     * Вычисление расчётного значения RtRt по накопленной серии EMA в HrvForegroundService.
+     * Инвертирование (100.0 - val) выполняется в точке формирования строки для кэша интерфейса.
      */
     private double computeDynamicRtRtPct(double fallbackEma) {
         double rawPct = Double.NaN;
@@ -388,7 +373,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             single.add(fallbackEma);
             rawPct = HrvCalculator.calculateRetentionRatePct(single, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
         }
-        return toDisplayRtRt(rawPct);
+        return (Double.isNaN(rawPct) || Double.isInfinite(rawPct)) ? Double.NaN : rawPct;
     }
 
     /**
@@ -427,10 +412,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             cachedCtPair = String.format(Locale.US, "--/%+.3f", ctd);
         }
 
-        double rtRtDisplay = computeDynamicRtRtPct(currentEma);
-        if (!Double.isNaN(rtRtDisplay) && !Double.isInfinite(rtRtDisplay)) {
-            lastRtRtNumeric = rtRtDisplay;
-            cachedRtRt = String.format(Locale.US, "%.2f", rtRtDisplay);
+        double rawRtRtDisplay = computeDynamicRtRtPct(currentEma);
+        if (!Double.isNaN(rawRtRtDisplay) && !Double.isInfinite(rawRtRtDisplay)) {
+            // Преобразование посчитанного значения к виду 100.0 - val для строки, помещаемой в кэш перед отрисовкой
+            double rtRtForUi = 100.0 - rawRtRtDisplay;
+            lastRtRtNumeric = rtRtForUi;
+            cachedRtRt = String.format(Locale.US, "%.2f", rtRtForUi);
         } else {
             lastRtRtNumeric = Double.NaN;
             cachedRtRt = "--";
