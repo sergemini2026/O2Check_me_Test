@@ -430,7 +430,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         double rtRtDisplay = computeDynamicRtRtPct(currentEma);
         if (!Double.isNaN(rtRtDisplay) && !Double.isInfinite(rtRtDisplay)) {
             lastRtRtNumeric = rtRtDisplay;
-            cachedRtRt = formatDisplayRtRt(rtRtDisplay);
+            cachedRtRt = String.format(Locale.US, "%.2f", rtRtDisplay);
+        } else {
+            lastRtRtNumeric = Double.NaN;
+            cachedRtRt = "--";
         }
     }
 
@@ -460,8 +463,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         syncCycleMetricsFromService();
         double avgEma = (isBound && hrvService != null) ? hrvService.getCurrentSessionAvgEma() : 0.0;
         String rtRtSummaryStr = (!Double.isNaN(lastRtRtNumeric) && !Double.isInfinite(lastRtRtNumeric))
-                ? formatDisplayRtRt(lastRtRtNumeric)
-                : cachedRtRt;
+                ? String.format(Locale.US, "%.2f", lastRtRtNumeric)
+                : "--";
         lastSessionSummaryText = String.format(Locale.US,
                 "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
                 activeProfileName,
@@ -1412,6 +1415,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     isTrainingSelected = false;
                     cachedCtPair = "--/--";
                     cachedRtRt = "--";
+                    lastPhimNumeric = Double.NaN;
+                    lastLfHfNumeric = Double.NaN;
+                    lastTpNumeric = Double.NaN;
+                    lastIaNumeric = Double.NaN;
                     lastCtpNumeric = Double.NaN;
                     lastCtdNumeric = Double.NaN;
                     lastRtRtNumeric = Double.NaN;
