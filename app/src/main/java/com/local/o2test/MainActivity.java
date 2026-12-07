@@ -358,7 +358,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     /**
      * Вычисление расчётного значения RtRt по накопленной серии EMA в HrvForegroundService.
-     * Инвертирование (100.0 - val) выполняется в точке формирования строки для кэша интерфейса.
      */
     private double computeDynamicRtRtPct(double fallbackEma) {
         double rawPct = Double.NaN;
@@ -413,14 +412,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
 
         double rawRtRtDisplay = computeDynamicRtRtPct(currentEma);
-        if (DEBUG) {
-            onLog(String.format(Locale.US, "[RTRT_RAW] rawRtRtDisplay=%s", Double.toString(rawRtRtDisplay)));
-        }
         if (!Double.isNaN(rawRtRtDisplay) && !Double.isInfinite(rawRtRtDisplay)) {
-            // Преобразование посчитанного значения к виду 100.0 - val для строки, помещаемой в кэш перед отрисовкой
-            double rtRtForUi = 100.0 - rawRtRtDisplay;
-            lastRtRtNumeric = rtRtForUi;
-            cachedRtRt = String.format(Locale.US, "%.2f", rtRtForUi);
+            lastRtRtNumeric = rawRtRtDisplay;
+            cachedRtRt = String.format(Locale.US, "%.2f", rawRtRtDisplay);
         } else {
             lastRtRtNumeric = Double.NaN;
             cachedRtRt = "--";
