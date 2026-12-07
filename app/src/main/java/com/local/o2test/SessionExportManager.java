@@ -273,7 +273,7 @@ public class SessionExportManager {
 
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
 
-                // Единый расчёт прямого RtRt по серии EMA без инверсии 100 - value
+                // Единый расчёт прямого RtRt по всем микросрезам тренировочной фазы без инверсии 100 - value
                 double computedRawRtRt = Double.NaN;
                 if (!effectiveEmaSeries.isEmpty()) {
                     computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
@@ -282,8 +282,7 @@ public class SessionExportManager {
                     );
                 }
                 if (Double.isNaN(computedRawRtRt) || Double.isInfinite(computedRawRtRt)) {
-                    double fallbackDirectRtRt = computeDirectMacroDumpRtRtPct(reportSnapshots);
-                    computedRawRtRt = Double.isNaN(fallbackDirectRtRt) ? 0.0 : fallbackDirectRtRt;
+                    computedRawRtRt = 0.0;
                 }
                 final double finalRtRt = toDirectRtRt(computedRawRtRt);
 
@@ -367,6 +366,7 @@ public class SessionExportManager {
                         lastPstiScore,
                         lastPstiLfHfRatio,
                         pstiHistory,
+                        finalRtRt,
                         new PdfExporter.PdfExportCallback() {
                             @Override
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
@@ -434,52 +434,6 @@ public class SessionExportManager {
             result.addAll(group);
         }
         return result;
-    }
-
-    // Вычисляет прямое значение RtRt (%) по средним EMA макродампов без инверсии
-    private static double computeDirectMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
-        if (slices == null || slices.isEmpty()) {
-            return 0.0;
-        }
-
-        Map<Integer, List<Double>> microEmaByDump = new LinkedHashMap<>();
-        for (HrvSnapshotEntity slice : slices) {
-            if (slice == null) continue;
-            if (slice.isPstiPhase()) continue;
-            if (slice.isMacroDump()) continue;
-
-            double emaVal = slice.getEma();
-            if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
-
-            int dumpIdx = slice.getDumpIndex();
-            List<Double> list = microEmaByDump.get(dumpIdx);
-            if (list == null) {
-                list = new ArrayList<>();
-                microEmaByDump.put(dumpIdx, list);
-            }
-            list.add(emaVal);
-        }
-
-        List<Double> macroDumpMeanEmas = new ArrayList<>();
-        for (List<Double> dumpMicroEmas : microEmaByDump.values()) {
-            double meanEma = calculateMeanEma(dumpMicroEmas);
-            if (!Double.isNaN(meanEma) && !Double.isInfinite(meanEma)) {
-                macroDumpMeanEmas.add(meanEma);
-            }
-        }
-
-        if (macroDumpMeanEmas.isEmpty()) {
-            return 0.0;
-        }
-
-        double rtRtFact = HrvCalculator.calculateRetentionRatePct(
-                macroDumpMeanEmas,
-                HrvCalculator.DEFAULT_RETENTION_THRESHOLD
-        );
-        if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
-            return 0.0;
-        }
-        return toDirectRtRt(rtRtFact);
     }
 
     private static double calculateMeanEma(List<Double> values) {
