@@ -126,7 +126,6 @@ public class UiBuilder {
         public TextView tvCycleMetrics;         // Вторая строка под графиком: CTp/CTd  RtRt  IA
         public TextView tvStatusValue;
         public TextView tvPhimIndex;            // Индекс PhM над пейсером
-        public TextView tvMayerFrequencyIndex;  // Индекс FM над пейсером
         public TextView tvAttractorIndex;       // Индекс Аттрактора (IA)
         public Button btnPreset1of1;          // Кнопка «1/1» над пейсером в его контейнере
         public Button btnPreset1of2;          // Кнопка «1/2» над пейсером в его контейнере
@@ -325,16 +324,10 @@ public class UiBuilder {
         pacerHeaderLayout.setLayoutParams(headerParams);
 
         v.tvPhimIndex = new TextView(context);
-        v.tvPhimIndex.setText("PhM:[--]  ");
+        v.tvPhimIndex.setText("PhM:[--]");
         v.tvPhimIndex.setTextSize(15);
         v.tvPhimIndex.setTextColor(PACER_RIM_ORANGE_COLOR);
         pacerHeaderLayout.addView(v.tvPhimIndex);
-
-        v.tvMayerFrequencyIndex = new TextView(context);
-        v.tvMayerFrequencyIndex.setText("FM:[--]");
-        v.tvMayerFrequencyIndex.setTextSize(15);
-        v.tvMayerFrequencyIndex.setTextColor(PACER_RIM_ORANGE_COLOR);
-        pacerHeaderLayout.addView(v.tvMayerFrequencyIndex);
 
         // Правая панель (контейнер пейсера)
         v.rightPanel = new FrameLayout(context);
