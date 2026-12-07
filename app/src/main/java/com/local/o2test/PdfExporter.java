@@ -82,6 +82,44 @@ public class PdfExporter {
             List<Double> pstiHistory,
             PdfExportCallback callback
     ) {
+        generateHrvPdfReport(
+                context,
+                profileName,
+                workoutMode,
+                trainingTargetX,
+                startTime,
+                endTime,
+                snapshots,
+                rawRrList,
+                trainingDataPoints,
+                testDataPoints,
+                customDirPath,
+                pstiScore,
+                pstiRmssdRatio,
+                pstiHistory,
+                0.0,
+                callback
+        );
+    }
+
+    public static void generateHrvPdfReport(
+            Context context,
+            String profileName,
+            String workoutMode,
+            int trainingTargetX,
+            long startTime,
+            long endTime,
+            List<HrvSnapshotEntity> snapshots,
+            List<Integer> rawRrList,
+            List<DataPoint> trainingDataPoints,
+            List<DataPoint> testDataPoints,
+            String customDirPath,
+            double pstiScore,
+            double pstiRmssdRatio,
+            List<Double> pstiHistory,
+            double summaryRtRt,
+            PdfExportCallback callback
+    ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
         PdfDocument document = new PdfDocument();
         SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US);
@@ -123,9 +161,8 @@ public class PdfExporter {
             }
         }
 
-        // Фактический RtRt по макродампам (сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по макродампам),
-        // при выводе применяется прямое значение без инверсии и формат %.2f
-        final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
+        // Единый сводный RtRt, вычисленный в SessionExportManager по всем тренировочным микросрезам
+        final double summaryRawRtRtFactPct = summaryRtRt;
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -184,7 +221,7 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
-            // Прямой вывод сводного RtRt без инверсии 100.0 - ...
+            // Прямой вывод сводного RtRt из SessionExportManager без инверсии 100.0 - ...
             String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Удержания когерентности (0 - 100%)");
@@ -760,60 +797,6 @@ public class PdfExporter {
             result.addAll(bucket);
         }
         return result;
-    }
-
-    /**
-     * Вычисляет базовый RtRt (%) по дампам:
-     * сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по дампам.
-     */
-    private static double computeSummaryRawRtRtFactPct(List<HrvSnapshotEntity> slices) {
-        if (slices == null || slices.isEmpty()) {
-            return 0.0;
-        }
-        Map<Integer, List<Double>> emaByDump = new LinkedHashMap<>();
-        for (HrvSnapshotEntity slice : slices) {
-            if (slice == null) continue;
-            if (slice.isPstiPhase()) continue;
-
-            double emaVal = slice.getEma();
-            if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
-
-            int dumpIdx = slice.getDumpIndex();
-            List<Double> list = emaByDump.get(dumpIdx);
-            if (list == null) {
-                list = new ArrayList<>();
-                emaByDump.put(dumpIdx, list);
-            }
-            list.add(emaVal);
-        }
-
-        List<Double> macroMeanEmas = new ArrayList<>();
-        for (List<Double> dumpEmas : emaByDump.values()) {
-            if (dumpEmas == null || dumpEmas.isEmpty()) continue;
-            double sum = 0.0;
-            int cnt = 0;
-            for (Double v : dumpEmas) {
-                if (v != null && !Double.isNaN(v) && !Double.isInfinite(v)) {
-                    sum += v;
-                    cnt++;
-                }
-            }
-            if (cnt > 0) {
-                macroMeanEmas.add(sum / cnt);
-            }
-        }
-
-        if (macroMeanEmas.isEmpty()) {
-            return 0.0;
-        }
-        double rtRtFact = HrvCalculator.calculateRetentionRatePct(
-                macroMeanEmas,
-                HrvCalculator.DEFAULT_RETENTION_THRESHOLD
-        );
-        if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
-            return 0.0;
-        }
-        return rtRtFact;
     }
 
     private static void copyFile(File src, File dst) throws IOException {
