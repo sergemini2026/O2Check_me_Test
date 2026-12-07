@@ -65,41 +65,18 @@ public class PdfExporter {
         return String.format(Locale.US, "%.2f", directValue);
     }
 
-    public static void generateHrvPdfReport(
-            Context context,
-            String profileName,
-            String workoutMode,
-            int trainingTargetX,
-            long startTime,
-            long endTime,
-            List<HrvSnapshotEntity> snapshots,
-            List<Integer> rawRrList,
-            List<DataPoint> trainingDataPoints,
-            List<DataPoint> testDataPoints,
-            String customDirPath,
-            double pstiScore,
-            double pstiRmssdRatio,
-            List<Double> pstiHistory,
-            PdfExportCallback callback
-    ) {
-        generateHrvPdfReport(
-                context,
-                profileName,
-                workoutMode,
-                trainingTargetX,
-                startTime,
-                endTime,
-                snapshots,
-                rawRrList,
-                trainingDataPoints,
-                testDataPoints,
-                customDirPath,
-                pstiScore,
-                pstiRmssdRatio,
-                pstiHistory,
-                0.0,
-                callback
-        );
+    // Определяет полярность пары CTp/CTd: +1 для (++), -1 для (--), 0 в остальных случаях
+    private static int resolveCtPolarity(double ctp, double ctd) {
+        if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
+            return 0;
+        }
+        if (ctp > 0.0 && ctd > 0.0) {
+            return 1;
+        }
+        if (ctp < 0.0 && ctd < 0.0) {
+            return -1;
+        }
+        return 0;
     }
 
     public static void generateHrvPdfReport(
@@ -117,7 +94,6 @@ public class PdfExporter {
             double pstiScore,
             double pstiRmssdRatio,
             List<Double> pstiHistory,
-            double summaryRtRt,
             PdfExportCallback callback
     ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
@@ -161,8 +137,9 @@ public class PdfExporter {
             }
         }
 
-        // Единый сводный RtRt, вычисленный в SessionExportManager по всем тренировочным микросрезам
-        final double summaryRawRtRtFactPct = summaryRtRt;
+        // Фактический RtRt по макродампам (сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по макродампам),
+        // при выводе применяется прямое значение без инверсии и формат %.2f
+        final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -221,7 +198,7 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
-            // Прямой вывод сводного RtRt из SessionExportManager без инверсии 100.0 - ...
+            // Прямой вывод сводного RtRt без инверсии 100.0 - ...
             String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Удержания когерентности (0 - 100%)");
@@ -536,9 +513,10 @@ public class PdfExporter {
             TextPaint logLegendPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             logLegendPaint.setTextSize(7.2f);
             logLegendPaint.setColor(Color.parseColor("#475569"));
-            String logLegendText = "Легенда: серый фон — RMSSD < 10 мс (низкая вариабельность / без когерентности); голубой градиент — дыхание 1/2; розовый фон — фаза PSTI.";
+            String logLegendText = "Легенда: серый фон — RMSSD < 10 мс; голубой фон — режим без модуляции; голубой градиент — дыхание 1/2; розовый фон — проскок фазы.";
 
             List<Double> cumulativeEmaSeries = new ArrayList<>();
+            int prevTrainCtPolarity = 0;
             int snapshotIdx = 0;
             while (snapshotIdx < totalLogSnapshots) {
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
@@ -591,6 +569,21 @@ public class PdfExporter {
 
                     HrvSnapshotEntity s = logSnapshots.get(snapshotIdx);
                     boolean isPstiPhase = s.isPstiPhase();
+                    boolean isWithoutModRow = isPstiPhase || s.isWithoutModulation();
+
+                    // Отслеживаем полярную смену знаков ++ <-> -- в CTp/CTd только при активной модуляции
+                    boolean isPhaseSlip = false;
+                    if (!isWithoutModRow) {
+                        int currentPolarity = resolveCtPolarity(s.getCtp(), s.getCtd());
+                        if (currentPolarity != 0) {
+                            if (prevTrainCtPolarity != 0 && currentPolarity != prevTrainCtPolarity) {
+                                isPhaseSlip = true;
+                            }
+                            prevTrainCtPolarity = currentPolarity;
+                        }
+                    } else {
+                        prevTrainCtPolarity = 0;
+                    }
 
                     boolean isPhaseChanged = (snapshotIdx == 0) || (logSnapshots.get(snapshotIdx - 1).isPstiPhase() != isPstiPhase);
                     boolean isNewPageStart = (rowsOnPage == 0);
@@ -626,33 +619,33 @@ public class PdfExporter {
                     float rowBottom = currentYLog + 6f;
 
                     // Приоритеты заливки строки:
-                    // 1) Серый фон при RMSSD < 10 мс (высший приоритет, перекрывает розовый и голубой градиент)
-                    // 2) Голубой градиент при дыхании 1/2 (вне PSTI)
-                    // 3) Розовый фон при фазе PSTI (ниже приоритета серого фона)
+                    // 1) Серый фон при RMSSD < 10 мс (высший приоритет, перекрывает остальные заливки)
+                    // 2) Однородный голубой фон при режиме без модуляции (включая фазу Теста PSTI)
+                    // 3) Розовый фон при проскоке фазы (полярная смена ++ <-> -- в CTp/CTd)
+                    // 4) Голубой градиент при дыхании 1/2 (при активной модуляции и без проскока фазы)
                     if (s.getRmssd() < 10.0) {
                         fillPaint.setColor(Color.parseColor("#E5E7EB"));
                         canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
-                    } else {
-                        if (!isPstiPhase && "1/2".equals(ratioLabel)) {
-                            LinearGradient ratio1of2Gradient = new LinearGradient(
-                                    MARGIN,
-                                    rowTop,
-                                    PAGE_WIDTH - MARGIN,
-                                    rowBottom,
-                                    Color.parseColor("#E0F2FE"),
-                                    Color.parseColor("#BAE6FD"),
-                                    Shader.TileMode.CLAMP
-                            );
-                            Shader previousShader = fillPaint.getShader();
-                            fillPaint.setShader(ratio1of2Gradient);
-                            canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
-                            fillPaint.setShader(previousShader);
-                        }
-
-                        if (isPstiPhase) {
-                            fillPaint.setColor(Color.parseColor("#FDF2F8"));
-                            canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
-                        }
+                    } else if (isWithoutModRow) {
+                        fillPaint.setColor(Color.parseColor("#DBEAFE"));
+                        canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
+                    } else if (isPhaseSlip) {
+                        fillPaint.setColor(Color.parseColor("#FCE7F3"));
+                        canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
+                    } else if ("1/2".equals(ratioLabel)) {
+                        LinearGradient ratio1of2Gradient = new LinearGradient(
+                                MARGIN,
+                                rowTop,
+                                PAGE_WIDTH - MARGIN,
+                                rowBottom,
+                                Color.parseColor("#E0F2FE"),
+                                Color.parseColor("#BAE6FD"),
+                                Shader.TileMode.CLAMP
+                        );
+                        Shader previousShader = fillPaint.getShader();
+                        fillPaint.setShader(ratio1of2Gradient);
+                        canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
+                        fillPaint.setShader(previousShader);
                     }
 
                     double lf = s.getLfPower();
@@ -797,6 +790,60 @@ public class PdfExporter {
             result.addAll(bucket);
         }
         return result;
+    }
+
+    /**
+     * Вычисляет базовый RtRt (%) по дампам:
+     * сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по дампам.
+     */
+    private static double computeSummaryRawRtRtFactPct(List<HrvSnapshotEntity> slices) {
+        if (slices == null || slices.isEmpty()) {
+            return 0.0;
+        }
+        Map<Integer, List<Double>> emaByDump = new LinkedHashMap<>();
+        for (HrvSnapshotEntity slice : slices) {
+            if (slice == null) continue;
+            if (slice.isPstiPhase()) continue;
+
+            double emaVal = slice.getEma();
+            if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
+
+            int dumpIdx = slice.getDumpIndex();
+            List<Double> list = emaByDump.get(dumpIdx);
+            if (list == null) {
+                list = new ArrayList<>();
+                emaByDump.put(dumpIdx, list);
+            }
+            list.add(emaVal);
+        }
+
+        List<Double> macroMeanEmas = new ArrayList<>();
+        for (List<Double> dumpEmas : emaByDump.values()) {
+            if (dumpEmas == null || dumpEmas.isEmpty()) continue;
+            double sum = 0.0;
+            int cnt = 0;
+            for (Double v : dumpEmas) {
+                if (v != null && !Double.isNaN(v) && !Double.isInfinite(v)) {
+                    sum += v;
+                    cnt++;
+                }
+            }
+            if (cnt > 0) {
+                macroMeanEmas.add(sum / cnt);
+            }
+        }
+
+        if (macroMeanEmas.isEmpty()) {
+            return 0.0;
+        }
+        double rtRtFact = HrvCalculator.calculateRetentionRatePct(
+                macroMeanEmas,
+                HrvCalculator.DEFAULT_RETENTION_THRESHOLD
+        );
+        if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
+            return 0.0;
+        }
+        return rtRtFact;
     }
 
     private static void copyFile(File src, File dst) throws IOException {
