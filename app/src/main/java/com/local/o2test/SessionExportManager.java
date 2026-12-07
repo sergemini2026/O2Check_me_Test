@@ -41,19 +41,21 @@ public class SessionExportManager {
         void onLog(String message);
     }
 
-    private static double toDisplayRtRt(double rawRtRt) {
+    // Возвращает прямое значение RtRt в диапазоне [0.0..100.0] без инверсии 100.0 - rawRtRt
+    private static double toDirectRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
         }
-        return Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
+        return Math.max(0.0, Math.min(100.0, rawRtRt));
     }
 
-    private static String formatDisplayRtRt(double rawRtRt) {
-        double displayValue = toDisplayRtRt(rawRtRt);
-        if (Double.isNaN(displayValue) || Double.isInfinite(displayValue)) {
+    // Форматирует прямое значение RtRt в строку без инверсии
+    private static String formatDirectRtRt(double rawRtRt) {
+        double directValue = toDirectRtRt(rawRtRt);
+        if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
             return "--";
         }
-        return String.format(Locale.US, "%.2f", displayValue);
+        return String.format(Locale.US, "%.2f", directValue);
     }
 
     private static SpannableString getCenteredTitle(String title) {
@@ -271,7 +273,7 @@ public class SessionExportManager {
 
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
 
-                // Единый с экраном расчёт RtRt по серии EMA с инверсией 100 - value и форматом %.2f
+                // Единый расчёт прямого RtRt по серии EMA без инверсии 100 - value
                 double computedRawRtRt = Double.NaN;
                 if (!effectiveEmaSeries.isEmpty()) {
                     computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
@@ -280,15 +282,15 @@ public class SessionExportManager {
                     );
                 }
                 if (Double.isNaN(computedRawRtRt) || Double.isInfinite(computedRawRtRt)) {
-                    double fallbackDisplayRtRt = computeInvertedMacroDumpRtRtPct(reportSnapshots);
-                    computedRawRtRt = Double.isNaN(fallbackDisplayRtRt) ? 0.0 : (100.0 - fallbackDisplayRtRt);
+                    double fallbackDirectRtRt = computeDirectMacroDumpRtRtPct(reportSnapshots);
+                    computedRawRtRt = Double.isNaN(fallbackDirectRtRt) ? 0.0 : fallbackDirectRtRt;
                 }
-                final double finalRtRt = toDisplayRtRt(computedRawRtRt);
+                final double finalRtRt = toDirectRtRt(computedRawRtRt);
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[EXPORT_MANAGER] Итоговый RtRt (единый источник, инверсия 100-value): %s",
-                            formatDisplayRtRt(computedRawRtRt)));
+                            "[EXPORT_MANAGER] Итоговый RtRt (единый источник, прямое значение без инверсии): %s",
+                            formatDirectRtRt(computedRawRtRt)));
                 }
 
                 double finalAvgEma = (!serviceEmaSeries.isEmpty())
@@ -434,7 +436,8 @@ public class SessionExportManager {
         return result;
     }
 
-    private static double computeInvertedMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
+    // Вычисляет прямое значение RtRt (%) по средним EMA макродампов без инверсии
+    private static double computeDirectMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
         }
@@ -476,7 +479,7 @@ public class SessionExportManager {
         if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
             return 0.0;
         }
-        return toDisplayRtRt(rtRtFact);
+        return toDirectRtRt(rtRtFact);
     }
 
     private static double calculateMeanEma(List<Double> values) {
