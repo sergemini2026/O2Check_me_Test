@@ -121,7 +121,7 @@ public class PdfExporter {
             }
         }
 
-        // Фактический RtRt по макродампам (сначала среднее EMA по микросрезам каждого dumpIndex, затем расчёт по макродампам),
+        // Фактический RtRt по макродампам (сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по макродампам),
         // при выводе применяется инверсия 100 - value и формат %.2f
         final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
 
@@ -475,24 +475,15 @@ public class PdfExporter {
                 Set<Integer> processedPstiDumps = new HashSet<>();
                 for (int i = 0; i < orderedSlices.size(); i++) {
                     HrvSnapshotEntity s = orderedSlices.get(i);
+                    if (s == null) continue;
                     if (!s.isPstiPhase()) {
-                        if (!s.isMacroDump()) {
-                            logSnapshots.add(s);
-                        }
+                        logSnapshots.add(s);
                     } else {
                         if (s.isMacroDump()) {
                             if (!processedPstiDumps.contains(s.getDumpIndex())) {
                                 processedPstiDumps.add(s.getDumpIndex());
                                 logSnapshots.add(s);
                             }
-                        }
-                    }
-                }
-                if (logSnapshots.isEmpty()) {
-                    for (int i = 0; i < orderedSlices.size(); i++) {
-                        HrvSnapshotEntity s = orderedSlices.get(i);
-                        if (!s.isPstiPhase() || s.isMacroDump()) {
-                            logSnapshots.add(s);
                         }
                     }
                 }
@@ -768,8 +759,8 @@ public class PdfExporter {
     }
 
     /**
-     * Вычисляет базовый RtRt (%) по макродампам:
-     * сначала среднее EMA по микросрезам каждого dumpIndex, затем расчёт по макродампам.
+     * Вычисляет базовый RtRt (%) по дампам:
+     * сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по дампам.
      */
     private static double computeSummaryRawRtRtFactPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
@@ -779,7 +770,6 @@ public class PdfExporter {
         for (HrvSnapshotEntity slice : slices) {
             if (slice == null) continue;
             if (slice.isPstiPhase()) continue;
-            if (slice.isMacroDump()) continue;
 
             double emaVal = slice.getEma();
             if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
