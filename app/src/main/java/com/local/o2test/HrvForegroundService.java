@@ -31,7 +31,6 @@ public class HrvForegroundService extends Service {
     public static final String ACTION_START_FOREGROUND = "ACTION_START_FOREGROUND";
     public static final String ACTION_STOP_FOREGROUND = "ACTION_STOP_FOREGROUND";
 
-    private static final float DEFAULT_FM_HZ = 1.0f / 12.0f; // ~0.083333336 Гц (соответствует периоду 12.0 с / 12000 мс)
     private static final long DEFAULT_MODULATION_PERIOD_MS = 12000L;
     private static final long MIN_MODULATION_PERIOD_MS = 6000L;
     private static final long MAX_MODULATION_PERIOD_MS = 18000L;
@@ -127,9 +126,6 @@ public class HrvForegroundService extends Service {
     private MasterClock serviceMasterClock;
     private int currentAudioResId = R.raw.o2test_01;
     private volatile long currentModulationPeriodMs = DEFAULT_MODULATION_PERIOD_MS;
-
-    // Актуальное действующее значение частоты модуляции (Гц) сессии
-    private volatile float currentSessionFmHz = DEFAULT_FM_HZ;
 
     public static class QuantumContext {
         private final int dumpIndex;
@@ -362,20 +358,6 @@ public class HrvForegroundService extends Service {
         return withoutModulationMode;
     }
 
-    /**
-     * Установка/обновление действующего в сессии значения частоты модуляции (Гц).
-     */
-    public void setSessionFmHz(float fmHz) {
-        this.currentSessionFmHz = (fmHz > 0f) ? fmHz : DEFAULT_FM_HZ;
-        if (DEBUG) {
-            Log.d(TAG, String.format(Locale.US, "[FM] Действующее значение FM сессии установлено: %.4f Hz", this.currentSessionFmHz));
-        }
-    }
-
-    public float getSessionFmHz() {
-        return currentSessionFmHz;
-    }
-
     public void setAudioResource(int resId) {
         this.currentAudioResId = resId;
         if (isRecording) {
@@ -597,8 +579,7 @@ public class HrvForegroundService extends Service {
             latestCyclePhase = 0.0f;
         }
 
-        float effectiveFmHz = (currentSessionFmHz > 0f) ? currentSessionFmHz : DEFAULT_FM_HZ;
-        long derivedPeriodMs = Math.round(1000.0f / effectiveFmHz);
+        long derivedPeriodMs = currentModulationPeriodMs > 0L ? currentModulationPeriodMs : DEFAULT_MODULATION_PERIOD_MS;
         this.currentModulationPeriodMs = Math.max(MIN_MODULATION_PERIOD_MS, Math.min(MAX_MODULATION_PERIOD_MS, derivedPeriodMs));
         if (serviceMasterClock != null) {
             serviceMasterClock.setBaseDurationMs(this.currentModulationPeriodMs);
@@ -1164,6 +1145,7 @@ public class HrvForegroundService extends Service {
                         sessionEmaSeries.add(currentCycleEma);
                     }
                 } else {
+                    cycleIaPct = 0.0;
                     currentTrendDelta = 0.0;
                     previousCycleDeviation = 0.0;
                     hasPreviousCycleDeviation = false;
