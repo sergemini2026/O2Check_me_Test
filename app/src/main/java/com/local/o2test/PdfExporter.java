@@ -48,19 +48,21 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
-    private static double toDisplayRtRt(double rawRtRt) {
+    // Возвращает прямое значение RtRt в диапазоне [0.0..100.0] без инверсии 100.0 - rawRtRt
+    private static double toDirectRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
         }
-        return Math.max(0.0, Math.min(100.0, 100.0 - rawRtRt));
+        return Math.max(0.0, Math.min(100.0, rawRtRt));
     }
 
-    private static String formatDisplayRtRt(double rawRtRt) {
-        double displayValue = toDisplayRtRt(rawRtRt);
-        if (Double.isNaN(displayValue) || Double.isInfinite(displayValue)) {
+    // Форматирует прямое значение RtRt с точностью %.2f без инверсии
+    private static String formatDirectRtRt(double rawRtRt) {
+        double directValue = toDirectRtRt(rawRtRt);
+        if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
             return "--";
         }
-        return String.format(Locale.US, "%.2f", displayValue);
+        return String.format(Locale.US, "%.2f", directValue);
     }
 
     public static void generateHrvPdfReport(
@@ -122,7 +124,7 @@ public class PdfExporter {
         }
 
         // Фактический RtRt по макродампам (сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по макродампам),
-        // при выводе применяется инверсия 100 - value и формат %.2f
+        // при выводе применяется прямое значение без инверсии и формат %.2f
         final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
 
         List<Integer> trainingRrList = new ArrayList<>();
@@ -182,7 +184,8 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
-            String summaryRtRtDisplay = formatDisplayRtRt(summaryRawRtRtFactPct);
+            // Прямой вывод сводного RtRt без инверсии 100.0 - ...
+            String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Удержания когерентности (0 - 100%)");
             drawMetricRow(canvas1, 112, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
@@ -655,7 +658,8 @@ public class PdfExporter {
                                     cumulativeEmaSeries,
                                     HrvCalculator.DEFAULT_RETENTION_THRESHOLD
                             );
-                            rtRtText = formatDisplayRtRt(rawRtRt);
+                            // Прямой вывод RtRt в лог без инверсии 100.0 - ...
+                            rtRtText = formatDirectRtRt(rawRtRt);
                         }
                     }
 
