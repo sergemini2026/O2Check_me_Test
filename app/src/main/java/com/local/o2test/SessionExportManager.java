@@ -216,7 +216,7 @@ public class SessionExportManager {
                                 snapshot.getBreathRatio(),
                                 snapshot.isPstiPhase()
                         );
-                        // Фиксируем режим без модуляции как для ручного отключения (isWithoutModulation), так и для фазы PSTI
+                        // Фиксируем отсутствие активной модуляции (ручной режим без модуляции или фаза «Тест PSTI»)
                         boolean isWithoutModulation = snapshot.isWithoutModulation() || snapshot.isPstiPhase();
                         HrvSnapshotEntity entity = new HrvSnapshotEntity(
                                 snapshot.getTimestamp(),
@@ -291,8 +291,8 @@ public class SessionExportManager {
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[EXPORT_MANAGER] Итоговый RtRt (единый источник, прямое значение без инверсии): %s",
-                            formatDirectRtRt(computedRawRtRt)));
+                            "[EXPORT_MANAGER] Итоговый RtRt (единый источник): %s",
+                            formatDirectRtRt(finalRtRt)));
                 }
 
                 double finalAvgEma = (!serviceEmaSeries.isEmpty())
