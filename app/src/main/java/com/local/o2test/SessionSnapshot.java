@@ -7,7 +7,7 @@ public class SessionSnapshot {
     private final float modulationSec;
     private final boolean isPstiPhase;
     private final boolean isMacroDump;
-    private final boolean isWithoutModulation; // true — интервал/срез собран без активной модуляции (режим «Тест» или «Тест PSTI»)
+    private final boolean isWithoutModulation; // true — срез/дамп зафиксирован при выключенной модуляции (режим «Тест» или фаза «Тест PSTI»)
     private final int sliceIndex;
     private final int dumpIndex;
     private final int blockNumber;
@@ -197,7 +197,7 @@ public class SessionSnapshot {
     }
 
     /**
-     * Признак того, что интервал/срез собран без активной модуляции (режим «Тест» или «Тест PSTI»)
+     * Признак того, что срез/дамп зафиксирован при выключенной модуляции (режим «Тест» или фаза «Тест PSTI»)
      */
     public boolean isWithoutModulation() {
         return isWithoutModulation;
