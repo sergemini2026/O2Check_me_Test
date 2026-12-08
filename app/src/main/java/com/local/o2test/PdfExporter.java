@@ -48,7 +48,6 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
-    // Возвращает прямое значение RtRt в диапазоне [0.0..100.0] без инверсии 100.0 - rawRtRt
     private static double toDirectRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
@@ -56,7 +55,6 @@ public class PdfExporter {
         return Math.max(0.0, Math.min(100.0, rawRtRt));
     }
 
-    // Форматирует прямое значение RtRt с точностью %.2f без инверсии
     private static String formatDirectRtRt(double rawRtRt) {
         double directValue = toDirectRtRt(rawRtRt);
         if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
@@ -65,18 +63,52 @@ public class PdfExporter {
         return String.format(Locale.US, "%.2f", directValue);
     }
 
-    // Определяет полярность пары CTp/CTd: +1 для (++), -1 для (--), 0 в остальных случаях
     private static int resolveCtPolarity(double ctp, double ctd) {
         if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
             return 0;
         }
-        if (ctp > 0.0 && ctd > 0.0) {
+        double ctpRounded = Math.round(ctp * 100.0) / 100.0;
+        double ctdRounded = Math.round(ctd * 100.0) / 100.0;
+        if (ctpRounded > 0.0 && ctdRounded > 0.0) {
             return 1;
         }
-        if (ctp < 0.0 && ctd < 0.0) {
+        if (ctpRounded < 0.0 && ctdRounded < 0.0) {
             return -1;
         }
         return 0;
+    }
+
+    private static boolean[] computePhaseSlipRows(List<HrvSnapshotEntity> logSnapshots) {
+        int count = (logSnapshots != null) ? logSnapshots.size() : 0;
+        boolean[] phaseSlipRows = new boolean[count];
+        if (count < 2) {
+            return phaseSlipRows;
+        }
+
+        int[] polarities = new int[count];
+        boolean[] activeModulation = new boolean[count];
+        for (int i = 0; i < count; i++) {
+            HrvSnapshotEntity s = logSnapshots.get(i);
+            if (s == null) continue;
+            boolean isWithoutModRow = s.isPstiPhase() || s.isWithoutModulation();
+            activeModulation[i] = !isWithoutModRow;
+            if (!isWithoutModRow) {
+                polarities[i] = resolveCtPolarity(s.getCtp(), s.getCtd());
+            }
+        }
+
+        for (int i = 0; i < count - 1; i++) {
+            if (!activeModulation[i] || !activeModulation[i + 1]) {
+                continue;
+            }
+            int prevPol = polarities[i];
+            int nextPol = polarities[i + 1];
+            if ((prevPol == 1 && nextPol == -1) || (prevPol == -1 && nextPol == 1)) {
+                phaseSlipRows[i] = true;
+                phaseSlipRows[i + 1] = true;
+            }
+        }
+        return phaseSlipRows;
     }
 
     public static void generateHrvPdfReport(
@@ -102,7 +134,6 @@ public class PdfExporter {
         final long safeEndTime = (endTime > 0L) ? endTime : System.currentTimeMillis();
         final long safeStartTime = (startTime > 0L) ? startTime : Math.max(0L, safeEndTime - 60000L);
 
-        // Сортируем и группируем срезы по dumpIndex и времени без фильтрации по isMacroDump
         final List<HrvSnapshotEntity> orderedSlices = orderSlicesByDumpIndexAndTime(snapshots);
 
         double avgRmssd = 0, avgSdnn = 0, avgSi = 0, avgLfHf = 0, avgTp = 0, avgSampEn = 0, avgDfa = 0;
@@ -137,8 +168,6 @@ public class PdfExporter {
             }
         }
 
-        // Фактический RtRt по макродампам (сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по макродампам),
-        // при выводе применяется прямое значение без инверсии и формат %.2f
         final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
 
         List<Integer> trainingRrList = new ArrayList<>();
@@ -198,7 +227,6 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
-            // Прямой вывод сводного RtRt без инверсии 100.0 - ...
             String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Удержания когерентности (0 - 100%)");
@@ -509,6 +537,7 @@ public class PdfExporter {
             SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
             int rowsPerPage = 21;
             int totalLogSnapshots = logSnapshots.size();
+            boolean[] phaseSlipRows = computePhaseSlipRows(logSnapshots);
 
             TextPaint logLegendPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             logLegendPaint.setTextSize(7.2f);
@@ -516,7 +545,6 @@ public class PdfExporter {
             String logLegendText = "Легенда: серый фон — RMSSD < 10 мс; голубой фон — режим без модуляции; голубой градиент — дыхание 1/2; розовый фон — проскок фазы.";
 
             List<Double> cumulativeEmaSeries = new ArrayList<>();
-            int prevTrainCtPolarity = 0;
             int snapshotIdx = 0;
             while (snapshotIdx < totalLogSnapshots) {
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
@@ -570,20 +598,7 @@ public class PdfExporter {
                     HrvSnapshotEntity s = logSnapshots.get(snapshotIdx);
                     boolean isPstiPhase = s.isPstiPhase();
                     boolean isWithoutModRow = isPstiPhase || s.isWithoutModulation();
-
-                    // Отслеживаем полярную смену знаков ++ <-> -- в CTp/CTd только при активной модуляции
-                    boolean isPhaseSlip = false;
-                    if (!isWithoutModRow) {
-                        int currentPolarity = resolveCtPolarity(s.getCtp(), s.getCtd());
-                        if (currentPolarity != 0) {
-                            if (prevTrainCtPolarity != 0 && currentPolarity != prevTrainCtPolarity) {
-                                isPhaseSlip = true;
-                            }
-                            prevTrainCtPolarity = currentPolarity;
-                        }
-                    } else {
-                        prevTrainCtPolarity = 0;
-                    }
+                    boolean isPhaseSlip = phaseSlipRows[snapshotIdx];
 
                     boolean isPhaseChanged = (snapshotIdx == 0) || (logSnapshots.get(snapshotIdx - 1).isPstiPhase() != isPstiPhase);
                     boolean isNewPageStart = (rowsOnPage == 0);
@@ -618,11 +633,6 @@ public class PdfExporter {
                     float rowTop = currentYLog - 8f;
                     float rowBottom = currentYLog + 6f;
 
-                    // Приоритеты заливки строки:
-                    // 1) Серый фон при RMSSD < 10 мс (высший приоритет, перекрывает остальные заливки)
-                    // 2) Однородный голубой фон при режиме без модуляции (включая фазу Теста PSTI)
-                    // 3) Розовый фон при проскоке фазы (полярная смена ++ <-> -- в CTp/CTd)
-                    // 4) Голубой градиент при дыхании 1/2 (при активной модуляции и без проскока фазы)
                     if (s.getRmssd() < 10.0) {
                         fillPaint.setColor(Color.parseColor("#E5E7EB"));
                         canvasN.drawRect(MARGIN, rowTop, PAGE_WIDTH - MARGIN, rowBottom, fillPaint);
@@ -688,7 +698,6 @@ public class PdfExporter {
                                     cumulativeEmaSeries,
                                     HrvCalculator.DEFAULT_RETENTION_THRESHOLD
                             );
-                            // Прямой вывод RtRt в лог без инверсии 100.0 - ...
                             rtRtText = formatDirectRtRt(rawRtRt);
                         }
                     }
@@ -750,10 +759,6 @@ public class PdfExporter {
         }
     }
 
-    /**
-     * Упорядочивает срезы сессии по dumpIndex и времени (getTimestamp()) без фильтрации по isMacroDump
-     * и без использования первичного ключа id.
-     */
     private static List<HrvSnapshotEntity> orderSlicesByDumpIndexAndTime(List<HrvSnapshotEntity> source) {
         if (source == null || source.isEmpty()) {
             return new ArrayList<>();
@@ -792,10 +797,6 @@ public class PdfExporter {
         return result;
     }
 
-    /**
-     * Вычисляет базовый RtRt (%) по дампам:
-     * сначала среднее EMA по срезам каждого dumpIndex, затем расчёт по дампам.
-     */
     private static double computeSummaryRawRtRtFactPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
