@@ -345,11 +345,31 @@ public class HrvForegroundService extends Service {
         return currentBreathRatio;
     }
 
-    // Устанавливает признак работы без модуляции для согласования состояния сервиса, снимков и UI
+    private void restartAudioAndClockFromCurrentState() {
+        if (!isRecording || isPostiTraceActive) {
+            return;
+        }
+        float resumePhase;
+        synchronized (contourLock) {
+            resumePhase = normalizePhase01(latestCyclePhase);
+        }
+        startAudioAndClock(this, resumePhase, phase -> {
+            if (isRecording && !isPostiTraceActive && !withoutModulationMode && callback != null) {
+                callback.onPhaseCorrectionCalculated(phase);
+            }
+        });
+    }
+
+    // Устанавливает признак работы без модуляции и синхронизирует состояние аудио- и тактового контура
     public void setWithoutModulationMode(boolean active) {
         this.withoutModulationMode = active;
         if (DEBUG) {
             Log.d(TAG, "[WITHOUT_MODULATION] Состояние режима без модуляции в сервисе: " + active);
+        }
+        if (active) {
+            stopAudioAndClock();
+        } else if (isRecording && !isPostiTraceActive) {
+            restartAudioAndClockFromCurrentState();
         }
     }
 
@@ -360,7 +380,7 @@ public class HrvForegroundService extends Service {
 
     public void setAudioResource(int resId) {
         this.currentAudioResId = resId;
-        if (isRecording) {
+        if (isRecording && !isPostiTraceActive && !withoutModulationMode) {
             if (serviceAudioEngine != null) {
                 serviceAudioEngine.stop();
                 serviceAudioEngine = null;
@@ -368,7 +388,7 @@ public class HrvForegroundService extends Service {
             serviceAudioEngine = new AudioPacerEngine(this, currentAudioResId);
             serviceAudioEngine.setBreathRatio(currentBreathRatio);
             serviceAudioEngine.prepareAsync(() -> {
-                if (serviceAudioEngine != null && isRecording) {
+                if (serviceAudioEngine != null && isRecording && !isPostiTraceActive && !withoutModulationMode) {
                     serviceAudioEngine.start();
                 }
             });
@@ -649,6 +669,7 @@ public class HrvForegroundService extends Service {
     }
 
     public void startPostiRecording() {
+        withoutModulationMode = false;
         isPostiTraceActive = true;
         postiCompletionTriggered = false;
         resetPhaseCycleBuffers();
