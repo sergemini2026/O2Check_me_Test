@@ -415,6 +415,9 @@ public class PdfExporter {
                 } else {
                     dumpStartTime = safeStartTime > 0 ? safeStartTime : (dumpEndTime - 300000L);
                 }
+                if (dumpStartTime > dumpEndTime) {
+                    dumpStartTime = dumpEndTime;
+                }
 
                 List<DataPoint> dumpPoints = new ArrayList<>();
                 for (DataPoint dp : allPoints) {
