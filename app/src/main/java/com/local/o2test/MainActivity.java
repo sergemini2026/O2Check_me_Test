@@ -194,8 +194,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     hrvService.setCallback(createServiceCallback());
                 }
                 hrvService.setBreathRatio(currentBreathRatio);
-                boolean withoutModActive = isRecording && hrvService.isWithoutModulationMode();
+                boolean withoutModActive = isRecording && !hrvService.isPostiTraceActive() && hrvService.isWithoutModulationMode();
                 hrvService.setWithoutModulationMode(withoutModActive);
+                syncWithoutModulationButtonVisual(withoutModActive);
+                if (withoutModActive && ui != null && ui.pacerView != null) {
+                    ui.pacerView.stopMonitoring();
+                }
                 if (modulationManager != null) {
                     modulationManager.applyModulation(hrvService, isBound);
                 }
@@ -306,13 +310,31 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
         boolean currentActive = isBound && hrvService != null && hrvService.isWithoutModulationMode();
         boolean nextActive = !currentActive;
+
         if (isBound && hrvService != null) {
             hrvService.setWithoutModulationMode(nextActive);
         }
-        syncWithoutModulationButtonVisual(nextActive);
-        if (ui != null && ui.pacerView != null) {
-            ui.pacerView.setBreathRatio(currentBreathRatio);
+
+        if (nextActive) {
+            currentBroadcastPhase = 0f;
+            if (ui != null && ui.pacerView != null) {
+                ui.pacerView.stopMonitoring();
+            }
+        } else if (isRecording && (!isBound || hrvService == null || !hrvService.isPostiTraceActive())) {
+            if (ui != null && ui.pacerView != null) {
+                ui.pacerView.setBreathRatio(currentBreathRatio);
+            }
+            if (progressManager != null) {
+                progressManager.start();
+            }
+            if (isBound && hrvService != null) {
+                float resumePhase = wrapPhase01(currentBroadcastPhase);
+                startClockAndPacerAfterCalibration(resumePhase);
+                hrvService.adjustServicePhase(resumePhase);
+            }
         }
+
+        syncWithoutModulationButtonVisual(nextActive);
         updatePresetButtonsState();
         updateRightPanelStatus();
         onLog(nextActive
@@ -547,31 +569,22 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     /**
      * Доступность кнопки режима без модуляции (btnTest):
-     * - недоступна на 1-м дампе (dumpIndex < 2)
-     * - доступна в пределах первых 50 RR интервалов любого из последующих дампов тренировочной фазы
-     * - всегда недоступна в фазе «Тест PSTI»
+     * - становится доступной после завершения сбора 100 интервалов калибровки (isRecording && isCalibrationCompleted)
+     * - отключается на время фазы «Тест PSTI» и сбрасывается при старте PSTI
+     * - остаётся доступной для повторного нажатия до ручного возврата модуляции или входа в PSTI
      */
     private void updateWithoutModulationButtonAvailability() {
         if (ui == null || ui.btnTest == null) return;
 
         boolean isPostiActive = isBound && hrvService != null && hrvService.isPostiTraceActive();
-        int dumpIndex = (isBound && hrvService != null) ? hrvService.getCurrentDumpIndex() : (sessionDumpCount + 1);
-        int currentDumpRrCount = (isBound && hrvService != null) ? hrvService.getCurrentMacroRrCount() : 0;
+        boolean canEnableTest = isRecording && isCalibrationCompleted && !isPostiActive;
 
-        boolean isDumpEligible = dumpIndex >= 2;
-        boolean isWithinFirst50Rr = currentDumpRrCount >= 1 && currentDumpRrCount <= 50;
-
-        boolean canEnableTest = isRecording
-                && isCalibrationCompleted
+        boolean activeNow = isRecording
                 && !isPostiActive
-                && isDumpEligible
-                && isWithinFirst50Rr;
+                && isBound
+                && hrvService != null
+                && hrvService.isWithoutModulationMode();
 
-        if (!canEnableTest && isBound && hrvService != null && hrvService.isWithoutModulationMode()) {
-            hrvService.setWithoutModulationMode(false);
-        }
-
-        boolean activeNow = canEnableTest && isBound && hrvService != null && hrvService.isWithoutModulationMode();
         ui.btnTest.setEnabled(canEnableTest);
         ui.btnTest.setAlpha(canEnableTest ? 1.0f : PRESET_DISABLED_ALPHA);
         syncWithoutModulationButtonVisual(activeNow);
@@ -725,6 +738,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
             @Override
             public void onPhaseCorrectionCalculated(float correctionDelta) {
+                if (!isBound || hrvService == null || !hrvService.isWithoutModulationMode()) {
+                    currentBroadcastPhase = wrapPhase01(correctionDelta);
+                }
                 lastPhimNumeric = correctionDelta;
                 runOnUiThread(() -> {
                     updatePhimIndexDisplay(correctionDelta);
@@ -1595,6 +1611,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         currentBroadcastPhase = 0f;
 
         stopAudioAndClockInService();
+        if (ui != null && ui.pacerView != null) {
+            ui.pacerView.stopMonitoring();
+        }
 
         if (isBound && hrvService != null) {
             hrvService.setWithoutModulationMode(false);
@@ -1866,7 +1885,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                     refreshTwoLineMetricsUi();
                                     updatePhimIndexDisplay(initialPhase);
 
-                                    // Пересчитываем доступность элементов управления с учетом номера дампа и окна первых 50 RR
+                                    // Пересчитываем доступность элементов управления с учетом калибровки и фазы PSTI
                                     updatePacerPeriodRegulatorState();
                                     updateWithoutModulationButtonAvailability();
                                     updatePresetButtonsState();
