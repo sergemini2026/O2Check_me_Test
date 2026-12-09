@@ -62,6 +62,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private static final int TARGET_RR_PER_DUMP = 300;
     private static final float PRESET_DISABLED_ALPHA = 0.45f;
     private static final long DEFAULT_MODULATION_PERIOD_MS = 12000L;
+    private static final long RATIO_1_1_PERIOD_MS = 12000L;
+    private static final long RATIO_1_2_PERIOD_MS = 18000L;
 
     // Параметры UDP-трансляции состояния и метрик для клиента
     private static final int UDP_BROADCAST_PORT = 45678;
@@ -207,6 +209,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
             if (ui != null && ui.pacerView != null) {
                 ui.pacerView.setBreathRatio(currentBreathRatio);
+                long activePeriodMs = (hrvService != null && hrvService.getModulationPeriodMs() > 0L)
+                        ? hrvService.getModulationPeriodMs()
+                        : (modulationManager != null && modulationManager.getModulationPeriodMs() > 0L
+                                ? modulationManager.getModulationPeriodMs()
+                                : fixedModulationPeriodMs);
+                fixedModulationPeriodMs = activePeriodMs;
+                ui.pacerView.setPointerValue(activePeriodMs / 1000.0f);
             }
 
             syncCycleMetricsFromService();
@@ -539,6 +548,27 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     }
 
+    /**
+     * Задаёт период модуляции по соотношению фаз дыхания:
+     * "1/1" -> 12 с (12000 мс), "1/2" -> 18 с (18000 мс).
+     * Синхронизирует modulationManager, сервис, fixedModulationPeriodMs и указатель на pacerView.
+     */
+    private void applyRatioModulationPeriod(String normalizedRatio) {
+        long targetPeriodMs = "1/2".equals(normalizedRatio) ? RATIO_1_2_PERIOD_MS : RATIO_1_1_PERIOD_MS;
+        this.fixedModulationPeriodMs = targetPeriodMs;
+
+        if (modulationManager != null) {
+            modulationManager.setModulationPeriodMs(targetPeriodMs);
+            modulationManager.applyModulation(hrvService, isBound);
+        } else if (isBound && hrvService != null) {
+            hrvService.setModulationPeriod(targetPeriodMs);
+        }
+
+        if (ui != null && ui.pacerView != null) {
+            ui.pacerView.setPointerValue(targetPeriodMs / 1000.0f);
+        }
+    }
+
     private void applyBreathRatioSelection(String ratio, boolean logChange) {
         String normalized = "1/2".equals(ratio) ? "1/2" : "1/1";
         currentBreathRatio = normalized;
@@ -548,9 +578,15 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (ui != null && ui.pacerView != null) {
             ui.pacerView.setBreathRatio(normalized);
         }
+        // Автоматически задаём период (12 с для 1/1, 18 с для 1/2) и синхронизируем указатель pacerView;
+        // последующая ручная правка через pacerView не блокируется.
+        applyRatioModulationPeriod(normalized);
         updatePresetButtonsState();
         if (logChange) {
-            onLog("[РЕЖИМ ДЫХАНИЯ] Выбрано соотношение фаз: " + normalized);
+            onLog(String.format(Locale.US,
+                    "[РЕЖИМ ДЫХАНИЯ] Выбрано соотношение фаз: %s (период %.0f с)",
+                    normalized,
+                    fixedModulationPeriodMs / 1000.0f));
         }
         if (isSessionUdpActive) {
             sendUdpTelemetryPacketNow();
@@ -1090,6 +1126,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (ui.pacerView != null) {
             ui.pacerView.setBreathRatio(currentBreathRatio);
+            long activePeriodMs = (isBound && hrvService != null && hrvService.getModulationPeriodMs() > 0L)
+                    ? hrvService.getModulationPeriodMs()
+                    : (modulationManager != null && modulationManager.getModulationPeriodMs() > 0L
+                            ? modulationManager.getModulationPeriodMs()
+                            : fixedModulationPeriodMs);
+            fixedModulationPeriodMs = activePeriodMs;
+            ui.pacerView.setPointerValue(activePeriodMs / 1000.0f);
         }
         if (isBound && hrvService != null) {
             hrvService.setBreathRatio(currentBreathRatio);
