@@ -396,12 +396,8 @@ public class HrvForegroundService extends Service {
     }
 
     public void setModulationPeriod(long durationMs) {
-        if (isRecording && dumpCounter == 1 && !isPostiTraceActive) {
-            if (DEBUG) {
-                Log.d(TAG, "[DUMP_1] Смена периода модуляции заблокирована до завершения дампа #1");
-            }
-            return;
-        }
+        // Устаревшая блокировка смены периода на dumpCounter == 1 (от удалённого теста частоты Майера) удалена:
+        // период применяется сразу в допустимых границах [MIN_MODULATION_PERIOD_MS .. MAX_MODULATION_PERIOD_MS].
         this.currentModulationPeriodMs = Math.max(MIN_MODULATION_PERIOD_MS, Math.min(MAX_MODULATION_PERIOD_MS, durationMs));
         if (serviceMasterClock != null) {
             serviceMasterClock.setBaseDurationMs(this.currentModulationPeriodMs);
