@@ -2115,6 +2115,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         final double iaVal = lastIaNumeric;
         final double pstiVal = lastPstiScore;
 
+        // Снимаем текущие значения метрик, уже сформированные для UI мастера:
+        // - RMSSD берём из cachedRmssd (в формате мастера, например "42.3 ms" или "--")
+        // - CTp, CTd и RtRt берём из lastCtpNumeric, lastCtdNumeric и lastRtRtNumeric (NaN, если не рассчитаны или в фазе PSTI)
+        final String rmssdStr = cachedRmssd;
+        final double ctpVal = lastCtpNumeric;
+        final double ctdVal = lastCtdNumeric;
+        final double rtRtVal = lastRtRtNumeric;
+
         udpSendExecutor.execute(() -> {
             try {
                 JSONObject json = new JSONObject();
@@ -2153,6 +2161,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 if (!Double.isNaN(pstiVal) && !Double.isInfinite(pstiVal)) {
                     json.put("pstiScore", pstiVal);
                     json.put("psti", pstiVal);
+                }
+
+                // Передаём RMSSD строкой как в UI мастера (при отсутствии значения отправляем "--")
+                json.put("rmssd", (rmssdStr != null && !rmssdStr.trim().isEmpty()) ? rmssdStr.trim() : "--");
+
+                // Числовые CTp, CTd и RtRt кладём в JSON только если они валидны (не NaN/Infinite);
+                // при сбросе в мастере (например, в фазе "Тест PSTI" или при остановке) ключи отсутствуют -> клиент выведет "--" / "--/--"
+                if (!Double.isNaN(ctpVal) && !Double.isInfinite(ctpVal)) {
+                    json.put("ctp", ctpVal);
+                }
+                if (!Double.isNaN(ctdVal) && !Double.isInfinite(ctdVal)) {
+                    json.put("ctd", ctdVal);
+                }
+                if (!Double.isNaN(rtRtVal) && !Double.isInfinite(rtRtVal)) {
+                    json.put("rtRt", rtRtVal);
                 }
 
                 byte[] payloadBytes = json.toString().getBytes(StandardCharsets.UTF_8);
