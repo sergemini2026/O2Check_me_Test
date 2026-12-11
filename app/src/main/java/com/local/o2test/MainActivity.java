@@ -626,6 +626,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         syncWithoutModulationButtonVisual(activeNow);
     }
 
+    // Единое правило активности кнопки «Сохранить»: активна только при авторизованном профиле и активной записи
+    private void updateSaveButtonState() {
+        if (ui == null || ui.btnSave == null) return;
+        boolean canSave = isProfileAuthorized && isRecording;
+        ui.btnSave.setEnabled(canSave);
+        ui.btnSave.setAlpha(canSave ? 1.0f : 0.5f);
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -1008,7 +1016,15 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     isTrainingModeActive = true;
                     startMonitoringPanel();
                 } else {
-                    stopMonitoring();
+                    new AlertDialog.Builder(this)
+                            .setTitle(getCenteredTitle("⚠️ [ВНИМАНИЕ!]"))
+                            .setMessage("Данные сессии не сохранены! Сохранить данные?")
+                            .setPositiveButton("Да", (dialog, which) -> {
+                                saveSessionAutomatically();
+                                stopMonitoring();
+                            })
+                            .setNegativeButton("Нет", (dialog, which) -> stopMonitoring())
+                            .show();
                 }
             });
         }
@@ -1065,6 +1081,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     ui.pacerView.stopMonitoring();
                 }
                 isRecording = false;
+                updateSaveButtonState();
                 applyBreathRatioSelection("1/1", false);
                 updatePresetButtonsState();
                 finish();
@@ -1399,8 +1416,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             ui.btnReconnect.setAlpha(alphaVal);
         }
         if (ui.btnSave != null) {
-            ui.btnSave.setEnabled(authorized);
-            ui.btnSave.setAlpha(alphaVal);
+            updateSaveButtonState();
         }
     }
 
@@ -1558,6 +1574,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
 
         isRecording = true;
+        updateSaveButtonState();
         updatePresetButtonsState();
         isCalibrationCompleted = false;
         sessionDumpCount = 0;
@@ -1696,6 +1713,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         captureSessionEndSummary();
 
         isRecording = false;
+        updateSaveButtonState();
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
         isSessionUdpActive = false;
