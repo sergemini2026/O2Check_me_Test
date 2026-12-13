@@ -161,6 +161,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     // Флаг отслеживания текущей физической ориентации экрана для безопасной перестройки UI на лету
     private boolean wasLandscape = false;
 
+    // Флаг осознанного выхода из приложения/сессии, чтобы случайное уничтожение Activity при смене режима окна не срывало запись
+    private boolean isExplicitExit = false;
+
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
 
     private final Runnable udpBroadcastRunnable = new Runnable() {
@@ -292,6 +295,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         @Override
         public void onExitRequested() {
+            isExplicitExit = true;
             captureSessionEndSummary();
             isSessionUdpActive = false;
             stopUdpBroadcastLoop();
@@ -638,6 +642,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        isExplicitExit = false;
+
         bleManager = new O2BleManager(this, this);
         polarManager = new PolarH10Manager(this, polarCallback);
         modulationManager = new SessionModulationManager(this);
@@ -707,6 +713,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
             // Восстанавливаем состояние интерфейса (логи, статус, метрики, график, профиль)
             restoreUiState(savedLogText);
+
+            // Если при активной сессии потерялась привязка к сервису — восстанавливаем её
+            if (isRecording && (!isBound || hrvService == null)) {
+                startHrvForegroundService();
+                bindService(new Intent(this, HrvForegroundService.class), serviceConnection, Context.BIND_AUTO_CREATE);
+            }
 
             // Восстанавливаем активность прогресс-бара при активной сессии
             if (isRecording && progressManager != null) {
@@ -1071,6 +1083,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (ui.btnExit != null) {
             ui.btnExit.setOnClickListener(v -> {
+                isExplicitExit = true;
                 captureSessionEndSummary();
                 isSessionUdpActive = false;
                 stopUdpBroadcastLoop();
@@ -2316,14 +2329,17 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         sendUdpTelemetryPacketNow();
         udpSendExecutor.shutdownNow();
 
-        stopMonitoring();
-        stopAudioAndClockInService();
-
         if (ui != null && ui.pacerView != null) {
             ui.pacerView.stopMonitoring();
         }
 
-        if (bleManager != null) bleManager.close();
-        if (polarManager != null) polarManager.disconnect();
+        // Останавливаем сессию и отключаем датчики только при явном выходе из приложения
+        // либо если запись не активна, чтобы случайное пересоздание Activity не обрывало сессию
+        if (isExplicitExit || !isRecording) {
+            stopMonitoring();
+            stopAudioAndClockInService();
+            if (bleManager != null) bleManager.close();
+            if (polarManager != null) polarManager.disconnect();
+        }
     }
 }
