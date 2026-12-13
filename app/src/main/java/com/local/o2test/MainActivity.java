@@ -691,8 +691,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (currentLandscape != wasLandscape) {
             wasLandscape = currentLandscape;
 
-            // Сохраняем накопленный лог перед пересозданием визуальных элементов
+            // Сохраняем накопленный лог и текущий прогресс прогресс-бара перед пересозданием UI
             String savedLogText = (ui != null && ui.tvLog != null) ? ui.tvLog.getText().toString() : "";
+            float savedDegrees = (progressManager != null) ? progressManager.getCurrentDegrees() : 360.0f;
+            boolean wasProgressActive = isRecording && progressManager != null;
+            if (progressManager != null) {
+                progressManager.stop();
+            }
 
             // Пересоздаем UI под новую ориентацию
             ui = UiBuilder.buildUi(this);
@@ -720,9 +725,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 bindService(new Intent(this, HrvForegroundService.class), serviceConnection, Context.BIND_AUTO_CREATE);
             }
 
-            // Восстанавливаем активность прогресс-бара при активной сессии
-            if (isRecording && progressManager != null) {
-                progressManager.start();
+            // Восстанавливаем прогресс-бар с сохранённого угла без обнуления таймера
+            if (wasProgressActive && progressManager != null) {
+                progressManager.attachView(ui.pacerView);
+                progressManager.restoreDegrees(savedDegrees);
+                progressManager.resume();
             }
 
             if (DEBUG) {
