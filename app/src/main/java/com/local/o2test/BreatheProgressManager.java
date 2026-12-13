@@ -4,12 +4,12 @@ import android.os.Handler;
 import android.os.Looper;
 
 public class BreatheProgressManager {
-    private final BreatheAnimationView pacerView;
-    
+    private BreatheAnimationView pacerView;
+
     private boolean isActive = false;
     private float currentDegrees = 360.0f;
     private long lastFrameTime = 0;
-    
+
     // Ровно 5 минут в секундах для каждого цикла (дамп или PSTI)
     private static final float DURATION_CYCLE_SEC = 5.0f * 60.0f;
 
@@ -41,7 +41,7 @@ public class BreatheProgressManager {
         isActive = true;
         currentDegrees = 360.0f;
         lastFrameTime = System.currentTimeMillis();
-        
+
         if (pacerView != null) {
             pacerView.setProgress(1.0f);
         }
@@ -76,6 +76,47 @@ public class BreatheProgressManager {
     public void finishPostiStack() {
         // Синхронизируем прогресс-бар при возврате к тренировке
         restart();
+    }
+
+    /**
+     * Перепривязка к новому экземпляру BreatheAnimationView при перестройке UI
+     * без сброса текущего прогресса и угла.
+     */
+    public void attachView(BreatheAnimationView newPacerView) {
+        this.pacerView = newPacerView;
+        if (this.pacerView != null) {
+            float progress = Math.max(0.0f, Math.min(1.0f, currentDegrees / 360.0f));
+            this.pacerView.setProgress(progress);
+        }
+    }
+
+    /**
+     * Восстановление текущего угла прогресса (0..360°) без запуска цикла анимации.
+     */
+    public void restoreDegrees(float degrees) {
+        currentDegrees = Math.max(0.0f, Math.min(360.0f, degrees));
+        if (pacerView != null) {
+            pacerView.setProgress(currentDegrees / 360.0f);
+        }
+    }
+
+    /**
+     * Продолжение работы прогресс-бара с текущего угла currentDegrees без сброса на 360°.
+     */
+    public void resume() {
+        if (currentDegrees <= 0.0f) {
+            currentDegrees = 360.0f;
+        }
+        isActive = true;
+        lastFrameTime = System.currentTimeMillis();
+        if (pacerView != null) {
+            pacerView.setProgress(Math.max(0.0f, Math.min(1.0f, currentDegrees / 360.0f)));
+        }
+        startLoop();
+    }
+
+    public float getCurrentDegrees() {
+        return currentDegrees;
     }
 
     private void startLoop() {
