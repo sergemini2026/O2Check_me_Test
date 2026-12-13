@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.text.Layout;
 import android.text.SpannableString;
 import android.text.style.AlignmentSpan;
+import android.view.WindowManager;
 import android.widget.ScrollView;
 import android.widget.Toast;
 
@@ -48,6 +49,7 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity implements O2BleManager.BleListener {
@@ -311,6 +313,29 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             MainActivity.this.onLog(message);
         }
     };
+
+    private void setKeepScreenOnSafe(boolean keepOn) {
+        try {
+            if (keepOn) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        } catch (Exception ignored) {
+            // Защита при состояниях окна, когда изменение флагов недоступно
+        }
+    }
+
+    private void executeUdpSendTask(Runnable task) {
+        if (task == null || udpSendExecutor.isShutdown() || udpSendExecutor.isTerminated()) {
+            return;
+        }
+        try {
+            udpSendExecutor.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            // Исполнитель уже остановлен или завершает работу — не допускаем падения Activity
+        }
+    }
 
     private void syncWithoutModulationButtonVisual(boolean active) {
         if (ui == null || ui.btnTest == null) return;
@@ -676,8 +701,30 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         stopUdpBroadcastLoop();
 
         setContentView(ui.mainLayout);
+        // Удерживаем экран включённым постоянно пока программа запущена (без привязки к сессии)
+        setKeepScreenOnSafe(true);
         startUdpDiscoveryListener();
         PasswordAuthManager.checkMasterPasswordOnStart(this, prefs, authCallback);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Повторно закрепляем удержание экрана после ручного отключения/включения дисплея
+        setKeepScreenOnSafe(true);
+        startUdpDiscoveryListener();
+        // Если при активной сессии привязка к сервису была разорвана — восстанавливаем её
+        if (isRecording && (!isBound || hrvService == null)) {
+            startHrvForegroundService();
+            try {
+                bindService(new Intent(this, HrvForegroundService.class), serviceConnection, Context.BIND_AUTO_CREATE);
+            } catch (Exception ignored) {
+            }
+        }
+        if (isSessionUdpActive) {
+            updateUdpBroadcastLoopState();
+            sendUdpTelemetryPacketNow();
+        }
     }
 
     /**
@@ -2161,7 +2208,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         final double ctdVal = lastCtdNumeric;
         final double rtRtVal = lastRtRtNumeric;
 
-        udpSendExecutor.execute(() -> {
+        executeUdpSendTask(() -> {
             try {
                 JSONObject json = new JSONObject();
                 json.put("broadcastActive", broadcastActive);
@@ -2328,13 +2375,13 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
         isSessionUdpActive = false;
         stopUdpBroadcastLoop();
         stopUdpDiscoveryListener();
         currentBroadcastPhase = 0f;
+
+        // Отправляем финальный пакет до остановки udpSendExecutor, чтобы избежать RejectedExecutionException
         sendUdpTelemetryPacketNow();
-        udpSendExecutor.shutdownNow();
 
         if (ui != null && ui.pacerView != null) {
             ui.pacerView.stopMonitoring();
@@ -2348,5 +2395,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             if (bleManager != null) bleManager.close();
             if (polarManager != null) polarManager.disconnect();
         }
+
+        udpSendExecutor.shutdownNow();
+        setKeepScreenOnSafe(false);
+        super.onDestroy();
     }
 }
