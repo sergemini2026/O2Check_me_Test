@@ -8,17 +8,35 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.Log;
 import androidx.core.app.NotificationCompat;
 
+import org.json.JSONObject;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class HrvForegroundService extends Service {
 
@@ -35,8 +53,16 @@ public class HrvForegroundService extends Service {
     private static final long MIN_MODULATION_PERIOD_MS = 6000L;
     private static final long MAX_MODULATION_PERIOD_MS = 18000L;
 
+    private static final int UDP_BROADCAST_PORT = 45678;
+    private static final long UDP_BROADCAST_INTERVAL_MS = 100L;
+    private static final int UDP_DISCOVERY_PORT = 45679;
+    private static final int UDP_DISCOVERY_SOCKET_TIMEOUT_MS = 500;
+    private static final int UDP_DISCOVERY_BUFFER_SIZE = 1024;
+    private static final long UDP_DISCOVERY_JOIN_MS = 300L;
+
     private final IBinder binder = new LocalBinder();
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
 
     // Единый менеджер сессии для непрерывного сбора сырых RR-интервалов
     private final HrvSessionManager sessionManager = new HrvSessionManager();
@@ -102,6 +128,10 @@ public class HrvForegroundService extends Service {
     // Внешний слушатель тиков для обновления визуального пейсера и фазы активности
     private volatile MasterClock.MasterClockListener activeTickListener = null;
 
+    // Монотонная опорная фаза и метка времени для хода фазы при отключённом дисплее
+    private volatile long lastPhaseAnchorElapsedMs = 0L;
+    private volatile float lastPhaseAnchorValue = 0.0f;
+
     private volatile double currentTrendDelta = 0.0;
     private volatile double currentCycleEma = 0.0;
     private volatile double previousCycleDeviation = 0.0;
@@ -133,6 +163,25 @@ public class HrvForegroundService extends Service {
     private MasterClock serviceMasterClock;
     private int currentAudioResId = R.raw.o2test_01;
     private volatile long currentModulationPeriodMs = DEFAULT_MODULATION_PERIOD_MS;
+
+    // --- ФОНОВАЯ UDP-ТРАНСЛЯЦИЯ НА ПОРТ 45678 И DISCOVERY НА ПОРТ 45679 ---
+    private ScheduledExecutorService udpScheduler;
+    private final AtomicBoolean udpBroadcastEnabled = new AtomicBoolean(false);
+    private final AtomicBoolean isUdpTickRunning = new AtomicBoolean(false);
+
+    private final Set<InetAddress> discoveredClientIps = Collections.synchronizedSet(new LinkedHashSet<>());
+    private final AtomicBoolean discoveryRunning = new AtomicBoolean(false);
+    private Thread udpDiscoveryThread;
+    private DatagramSocket udpDiscoverySocket;
+
+    private volatile double serviceLastPhimNumeric = Double.NaN;
+    private volatile double serviceLastLfHfNumeric = Double.NaN;
+    private volatile double serviceLastTpNumeric = Double.NaN;
+    private volatile double serviceLastIaNumeric = Double.NaN;
+    private volatile double serviceLastPstiScore = 0.0;
+    private volatile String serviceCachedRmssd = "--";
+    private volatile String serviceWorkoutMode = "Базовый мониторинг";
+    private volatile int serviceBlockTotal = 1;
 
     public static class QuantumContext {
         private final int dumpIndex;
@@ -188,6 +237,15 @@ public class HrvForegroundService extends Service {
         if (powerManager != null) {
             wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "O2Test::HrvWakeLock");
         }
+
+        WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        if (wifiManager != null) {
+            int lockMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    : WifiManager.WIFI_MODE_FULL;
+            wifiLock = wifiManager.createWifiLock(lockMode, "O2Test::HrvWifiLock");
+            wifiLock.setReferenceCounted(false);
+        }
     }
 
     @Override
@@ -214,6 +272,16 @@ public class HrvForegroundService extends Service {
             }
         }
 
+        try {
+            if (wifiLock != null && !wifiLock.isHeld()) {
+                wifiLock.acquire();
+            }
+        } catch (Exception e) {
+            if (DEBUG) {
+                Log.w(TAG, "[WIFILOCK] Ошибка при захвате WifiLock: " + e.getMessage());
+            }
+        }
+
         Notification notification = buildNotification("Мониторинг ВСР активен...");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
@@ -232,9 +300,22 @@ public class HrvForegroundService extends Service {
                 Log.w(TAG, "[WAKELOCK] Ошибка при освобождении WakeLock: " + e.getMessage());
             }
         }
+
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Exception e) {
+            if (DEBUG) {
+                Log.w(TAG, "[WIFILOCK] Ошибка при освобождении WifiLock: " + e.getMessage());
+            }
+        }
     }
 
     private void stopForegroundServiceInternal() {
+        udpBroadcastEnabled.set(false);
+        stopUdpBroadcastScheduler();
+        stopUdpDiscoveryListener();
         stopAudioAndClock();
         releaseWakeLockSafe();
         stopForeground(true);
@@ -345,6 +426,7 @@ public class HrvForegroundService extends Service {
 
     public void setPresetPattern(int targetX) {
         this.trainingTargetX = Math.max(1, targetX);
+        this.serviceBlockTotal = this.trainingTargetX;
         if (DEBUG) {
             Log.d(TAG, "[PRESET] Установлен целевой параметр тренировочных дампов x = " + trainingTargetX);
         }
@@ -366,6 +448,378 @@ public class HrvForegroundService extends Service {
 
     public String getBreathRatio() {
         return currentBreathRatio;
+    }
+
+    /**
+     * Управление фоновой UDP-трансляцией состояния и метрик на порт 45678.
+     */
+    public void setUdpBroadcastActive(boolean active) {
+        udpBroadcastEnabled.set(active);
+        if (active) {
+            startUdpDiscoveryListener();
+            startUdpBroadcastScheduler();
+            sendUdpTelemetryPacketNow();
+        } else {
+            stopUdpBroadcastScheduler();
+            sendUdpTelemetryPacketNow();
+        }
+    }
+
+    public boolean isUdpBroadcastActive() {
+        return udpBroadcastEnabled.get();
+    }
+
+    public void updateUdpSessionContext(
+            String workoutMode,
+            int blockTotal,
+            double phimVal,
+            double lfHfVal,
+            double tpVal,
+            double iaVal,
+            double pstiScore,
+            String rmssdStr
+    ) {
+        if (workoutMode != null && !workoutMode.trim().isEmpty()) {
+            this.serviceWorkoutMode = workoutMode.trim();
+        }
+        this.serviceBlockTotal = Math.max(1, blockTotal);
+        this.serviceLastPhimNumeric = phimVal;
+        this.serviceLastLfHfNumeric = lfHfVal;
+        this.serviceLastTpNumeric = tpVal;
+        this.serviceLastIaNumeric = iaVal;
+        this.serviceLastPstiScore = pstiScore;
+        if (rmssdStr != null && !rmssdStr.trim().isEmpty()) {
+            this.serviceCachedRmssd = rmssdStr.trim();
+        }
+    }
+
+    public void sendUdpTelemetryPacketNow() {
+        final boolean broadcastActive = udpBroadcastEnabled.get();
+        final boolean soloMode = !broadcastActive;
+        final boolean isPstiPhase = isPostiTraceActive;
+        final boolean withoutModActive = withoutModulationMode;
+        final boolean modulationActive = isRecording && !isPstiPhase && !withoutModActive;
+
+        long periodMs = currentModulationPeriodMs > 0L ? currentModulationPeriodMs : DEFAULT_MODULATION_PERIOD_MS;
+        final float periodSec = periodMs / 1000.0f;
+        final float phase = modulationActive ? normalizePhase01(getServiceContourPhase()) : 0f;
+        final String ratio = "1/2".equals(currentBreathRatio) ? "1/2" : "1/1";
+        final long masterElapsedMs = SystemClock.elapsedRealtime();
+
+        final String workoutMode = serviceWorkoutMode;
+        final int blockNumber = Math.max(1, currentBlockNumber);
+        final int blockTotal = Math.max(1, serviceBlockTotal);
+        final String phaseMode = isPstiPhase ? "Тест PSTI" : "Тренировка";
+
+        final double phimVal = serviceLastPhimNumeric;
+        final double lfHfVal = serviceLastLfHfNumeric;
+        final double tpVal = serviceLastTpNumeric;
+        final double iaVal = serviceLastIaNumeric;
+        final double pstiVal = serviceLastPstiScore;
+        final String rmssdStr = serviceCachedRmssd;
+
+        double ctpVal = isPstiPhase ? Double.NaN : currentTrendDelta;
+        double ctdVal = isPstiPhase ? Double.NaN : previousCycleDeviation;
+        double rtRtVal = isPstiPhase
+                ? Double.NaN
+                : HrvCalculator.calculateRetentionRatePct(getSessionEmaSeries(), HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+
+        ScheduledExecutorService exec = udpScheduler;
+        if (exec == null || exec.isShutdown() || exec.isTerminated()) {
+            return;
+        }
+        try {
+            exec.execute(() -> writeUdpTelemetryPacket(
+                    broadcastActive, soloMode, modulationActive, phase, ratio, periodSec,
+                    masterElapsedMs, workoutMode, blockNumber, blockTotal, isPstiPhase, phaseMode,
+                    phimVal, lfHfVal, tpVal, iaVal, pstiVal, rmssdStr, ctpVal, ctdVal, rtRtVal
+            ));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void startUdpBroadcastScheduler() {
+        stopUdpBroadcastScheduler();
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "HrvService-UdpBroadcast");
+            t.setDaemon(true);
+            return t;
+        });
+        udpScheduler = scheduler;
+        scheduler.scheduleAtFixedRate(() -> {
+            if (!udpBroadcastEnabled.get()) {
+                return;
+            }
+            if (!isUdpTickRunning.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                sendUdpTelemetryPacketNow();
+            } finally {
+                isUdpTickRunning.set(false);
+            }
+        }, 0L, UDP_BROADCAST_INTERVAL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    private void stopUdpBroadcastScheduler() {
+        ScheduledExecutorService scheduler = udpScheduler;
+        udpScheduler = null;
+        isUdpTickRunning.set(false);
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
+    }
+
+    private void startUdpDiscoveryListener() {
+        if (discoveryRunning.getAndSet(true)) {
+            return;
+        }
+        closeDiscoverySocketQuietly();
+        udpDiscoveryThread = new Thread(() -> {
+            byte[] buffer = new byte[UDP_DISCOVERY_BUFFER_SIZE];
+            DatagramSocket localSocket = null;
+            try {
+                localSocket = new DatagramSocket(null);
+                localSocket.setReuseAddress(true);
+                localSocket.bind(new InetSocketAddress(UDP_DISCOVERY_PORT));
+                localSocket.setSoTimeout(UDP_DISCOVERY_SOCKET_TIMEOUT_MS);
+                udpDiscoverySocket = localSocket;
+
+                while (discoveryRunning.get()) {
+                    DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                    try {
+                        localSocket.receive(packet);
+                        InetAddress senderAddr = packet.getAddress();
+                        String msg = new String(
+                                packet.getData(),
+                                packet.getOffset(),
+                                packet.getLength(),
+                                StandardCharsets.UTF_8
+                        ).trim();
+                        if (senderAddr != null && !senderAddr.isLoopbackAddress() && !msg.isEmpty()) {
+                            discoveredClientIps.add(senderAddr);
+                        }
+                    } catch (SocketTimeoutException ignored) {
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception e) {
+                if (DEBUG) {
+                    Log.w(TAG, "[UDP_DISCOVERY] Ошибка сокета обнаружения: " + e.getMessage());
+                }
+            } finally {
+                if (udpDiscoverySocket == localSocket) {
+                    udpDiscoverySocket = null;
+                }
+                closeSocketQuietly(localSocket);
+            }
+        }, "HrvService-UdpDiscovery");
+        udpDiscoveryThread.setDaemon(true);
+        udpDiscoveryThread.start();
+    }
+
+    private void stopUdpDiscoveryListener() {
+        discoveryRunning.set(false);
+        closeDiscoverySocketQuietly();
+        Thread threadToJoin = udpDiscoveryThread;
+        udpDiscoveryThread = null;
+        if (threadToJoin != null) {
+            threadToJoin.interrupt();
+            if (Thread.currentThread() != threadToJoin) {
+                try {
+                    threadToJoin.join(UDP_DISCOVERY_JOIN_MS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+    }
+
+    private void closeDiscoverySocketQuietly() {
+        DatagramSocket socketRef = udpDiscoverySocket;
+        udpDiscoverySocket = null;
+        closeSocketQuietly(socketRef);
+    }
+
+    private static void closeSocketQuietly(DatagramSocket socket) {
+        if (socket != null) {
+            try {
+                socket.disconnect();
+            } catch (Exception ignored) {
+            }
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private void writeUdpTelemetryPacket(
+            boolean broadcastActive,
+            boolean soloMode,
+            boolean modulationActive,
+            float phase,
+            String ratio,
+            float periodSec,
+            long masterElapsedMs,
+            String workoutMode,
+            int blockNumber,
+            int blockTotal,
+            boolean isPstiPhase,
+            String phaseMode,
+            double phimVal,
+            double lfHfVal,
+            double tpVal,
+            double iaVal,
+            double pstiVal,
+            String rmssdStr,
+            double ctpVal,
+            double ctdVal,
+            double rtRtVal
+    ) {
+        try {
+            JSONObject json = new JSONObject();
+            json.put("broadcastActive", broadcastActive);
+            json.put("soloMode", soloMode);
+            json.put("modulationActive", modulationActive);
+            json.put("phase", (double) phase);
+            json.put("ratio", ratio);
+            json.put("periodSec", (double) periodSec);
+            json.put("masterElapsedMs", masterElapsedMs);
+
+            json.put("workoutMode", workoutMode);
+            json.put("modeName", workoutMode);
+            json.put("blockNumber", blockNumber);
+            json.put("blockIndex", blockNumber);
+            json.put("blockTotal", blockTotal);
+            json.put("isPstiPhase", isPstiPhase);
+            json.put("phaseMode", phaseMode);
+
+            if (!Double.isNaN(phimVal) && !Double.isInfinite(phimVal)) {
+                json.put("phim", phimVal);
+                json.put("Phm", phimVal);
+            }
+            if (!Double.isNaN(lfHfVal) && !Double.isInfinite(lfHfVal)) {
+                json.put("lfHfRatio", lfHfVal);
+                json.put("lfHf50", lfHfVal);
+            }
+            if (!Double.isNaN(tpVal) && !Double.isInfinite(tpVal)) {
+                json.put("totalPower", tpVal);
+                json.put("tp", tpVal);
+            }
+            if (!Double.isNaN(iaVal) && !Double.isInfinite(iaVal)) {
+                json.put("stressIndex", iaVal);
+                json.put("ia", iaVal);
+            }
+            if (!Double.isNaN(pstiVal) && !Double.isInfinite(pstiVal)) {
+                json.put("pstiScore", pstiVal);
+                json.put("psti", pstiVal);
+            }
+
+            json.put("rmssd", (rmssdStr != null && !rmssdStr.trim().isEmpty()) ? rmssdStr.trim() : "--");
+
+            if (!Double.isNaN(ctpVal) && !Double.isInfinite(ctpVal)) {
+                json.put("ctp", ctpVal);
+            }
+            if (!Double.isNaN(ctdVal) && !Double.isInfinite(ctdVal)) {
+                json.put("ctd", ctdVal);
+            }
+            if (!Double.isNaN(rtRtVal) && !Double.isInfinite(rtRtVal)) {
+                json.put("rtRt", rtRtVal);
+            }
+
+            byte[] payloadBytes = json.toString().getBytes(StandardCharsets.UTF_8);
+            Set<InetAddress> targets = collectUdpTargetAddresses();
+
+            try (DatagramSocket socket = new DatagramSocket()) {
+                socket.setBroadcast(true);
+                for (InetAddress target : targets) {
+                    try {
+                        DatagramPacket packet = new DatagramPacket(
+                                payloadBytes,
+                                payloadBytes.length,
+                                target,
+                                UDP_BROADCAST_PORT
+                        );
+                        socket.send(packet);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        } catch (Exception e) {
+            if (DEBUG) {
+                Log.w(TAG, "[UDP] Ошибка отправки пакета: " + e.getMessage());
+            }
+        }
+    }
+
+    private Set<InetAddress> collectUdpTargetAddresses() {
+        Set<InetAddress> targets = new LinkedHashSet<>();
+        try {
+            targets.add(InetAddress.getByName("127.0.0.1"));
+        } catch (Exception ignored) {
+        }
+        synchronized (discoveredClientIps) {
+            targets.addAll(discoveredClientIps);
+        }
+        try {
+            targets.add(InetAddress.getByName("255.255.255.255"));
+        } catch (Exception ignored) {
+        }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            if (interfaces != null) {
+                while (interfaces.hasMoreElements()) {
+                    NetworkInterface ni = interfaces.nextElement();
+                    if (!ni.isUp() || ni.isLoopback()) {
+                        continue;
+                    }
+                    for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                        InetAddress broadcast = ia.getBroadcast();
+                        if (broadcast != null) {
+                            targets.add(broadcast);
+                        }
+                        InetAddress computedBroadcast = computeIpv4Broadcast(
+                                ia.getAddress(),
+                                ia.getNetworkPrefixLength()
+                        );
+                        if (computedBroadcast != null) {
+                            targets.add(computedBroadcast);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return targets;
+    }
+
+    private static InetAddress computeIpv4Broadcast(InetAddress addr, short prefixLength) {
+        if (addr == null || prefixLength <= 0 || prefixLength > 32) {
+            return null;
+        }
+        byte[] ipBytes = addr.getAddress();
+        if (ipBytes == null || ipBytes.length != 4) {
+            return null;
+        }
+        int mask = (prefixLength == 32) ? 0xFFFFFFFF : (-1 << (32 - prefixLength));
+        int ipInt = ((ipBytes[0] & 0xFF) << 24)
+                | ((ipBytes[1] & 0xFF) << 16)
+                | ((ipBytes[2] & 0xFF) << 8)
+                | (ipBytes[3] & 0xFF);
+        int broadcastInt = ipInt | (~mask);
+
+        byte[] out = new byte[]{
+                (byte) ((broadcastInt >>> 24) & 0xFF),
+                (byte) ((broadcastInt >>> 16) & 0xFF),
+                (byte) ((broadcastInt >>> 8) & 0xFF),
+                (byte) (broadcastInt & 0xFF)
+        };
+        try {
+            return InetAddress.getByAddress(out);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     /**
@@ -409,7 +863,7 @@ public class HrvForegroundService extends Service {
         }
         float resumePhase;
         synchronized (contourLock) {
-            resumePhase = normalizePhase01(latestCyclePhase);
+            resumePhase = normalizePhase01(getServiceContourPhase());
             suppressStalePhaseCorrection = true;
         }
         startAudioAndClock(this, resumePhase, this.activeTickListener);
@@ -455,8 +909,6 @@ public class HrvForegroundService extends Service {
     }
 
     public void setModulationPeriod(long durationMs) {
-        // Устаревшая блокировка смены периода на dumpCounter == 1 (от удалённого теста частоты Майера) удалена:
-        // период применяется сразу в допустимых границах [MIN_MODULATION_PERIOD_MS .. MAX_MODULATION_PERIOD_MS].
         this.currentModulationPeriodMs = Math.max(MIN_MODULATION_PERIOD_MS, Math.min(MAX_MODULATION_PERIOD_MS, durationMs));
         if (serviceMasterClock != null) {
             serviceMasterClock.setBaseDurationMs(this.currentModulationPeriodMs);
@@ -477,10 +929,13 @@ public class HrvForegroundService extends Service {
         }
 
         final float safeInitialPhase = normalizePhase01(initialPhase);
+        long nowElapsed = SystemClock.elapsedRealtime();
 
         synchronized (contourLock) {
             lastMicroContourPhase = safeInitialPhase;
             latestCyclePhase = safeInitialPhase;
+            lastPhaseAnchorValue = safeInitialPhase;
+            lastPhaseAnchorElapsedMs = nowElapsed;
             hasMicroContourBaseline = true;
             lastMicroSliceTotalCycles = contourTotalFullCycles;
             lastMicroSliceTimestampMs = System.currentTimeMillis();
@@ -533,15 +988,16 @@ public class HrvForegroundService extends Service {
             }
             return;
         }
-        // Сохраняем нормализованную фазу в latestCyclePhase для консистентности макро-дампа
         float normalized = targetPhase % 1.0f;
         if (normalized < 0f) {
             normalized += 1.0f;
         }
         float currentPhaseNow;
         synchronized (contourLock) {
-            currentPhaseNow = normalizePhase01(latestCyclePhase);
+            currentPhaseNow = normalizePhase01(getServiceContourPhase());
             latestCyclePhase = normalized;
+            lastPhaseAnchorValue = normalized;
+            lastPhaseAnchorElapsedMs = SystemClock.elapsedRealtime();
         }
         float diff = Math.abs(normalized - currentPhaseNow);
         if (diff > 0.5f) {
@@ -561,13 +1017,13 @@ public class HrvForegroundService extends Service {
         MasterClock clock = serviceMasterClock;
         serviceMasterClock = null;
 
-        // Перед остановкой сохраняем текущую фазу активного генератора, чтобы при пробуждении
-        // старт шёл с реальной точки остановки, а не с устаревшего буфера
         if (clock != null) {
             float lastLivePhase = normalizePhase01(clock.getCurrentPhaseValue());
             synchronized (contourLock) {
                 latestCyclePhase = lastLivePhase;
                 lastMicroContourPhase = lastLivePhase;
+                lastPhaseAnchorValue = lastLivePhase;
+                lastPhaseAnchorElapsedMs = SystemClock.elapsedRealtime();
                 contourActive = false;
             }
             clock.stop();
@@ -596,17 +1052,51 @@ public class HrvForegroundService extends Service {
     }
 
     private float getServiceContourPhase() {
-        MasterClock clock = serviceMasterClock;
-        if (clock != null && clock.isRunning()) {
-            return normalizePhase01(clock.getCurrentPhaseValue());
-        }
         synchronized (contourLock) {
-            return normalizePhase01(latestCyclePhase);
+            if (!contourActive || !isRecording || isPostiTraceActive || withoutModulationMode) {
+                return normalizePhase01(latestCyclePhase);
+            }
+            MasterClock clock = serviceMasterClock;
+            float clockPhase = (clock != null && clock.isRunning())
+                    ? normalizePhase01(clock.getCurrentPhaseValue())
+                    : normalizePhase01(latestCyclePhase);
+
+            long nowElapsed = SystemClock.elapsedRealtime();
+            long periodMs = Math.max(MIN_MODULATION_PERIOD_MS,
+                    Math.min(MAX_MODULATION_PERIOD_MS, currentModulationPeriodMs));
+
+            // Резервный ход фазы по монотонной шкале времени при паузе/остановке аниматора при выключенном дисплее
+            if (lastPhaseAnchorElapsedMs > 0L && nowElapsed > lastPhaseAnchorElapsedMs) {
+                long deltaMs = nowElapsed - lastPhaseAnchorElapsedMs;
+                float expectedAdvance = (float) (((double) deltaMs % (double) periodMs) / (double) periodMs);
+                float expectedPhase = normalizePhase01(lastPhaseAnchorValue + expectedAdvance);
+
+                float diff = Math.abs(clockPhase - lastPhaseAnchorValue);
+                if (diff > 0.5f) diff = 1.0f - diff;
+
+                if (deltaMs > 250L && diff < 0.002f) {
+                    if (expectedPhase < lastPhaseAnchorValue) {
+                        contourTotalFullCycles++;
+                        contourCompletedFullCycles = contourTotalFullCycles;
+                    }
+                    lastPhaseAnchorValue = expectedPhase;
+                    lastPhaseAnchorElapsedMs = nowElapsed;
+                    lastMicroContourPhase = expectedPhase;
+                    latestCyclePhase = expectedPhase;
+                    return expectedPhase;
+                }
+            }
+
+            lastPhaseAnchorValue = clockPhase;
+            lastPhaseAnchorElapsedMs = nowElapsed;
+            latestCyclePhase = clockPhase;
+            return clockPhase;
         }
     }
 
     private void updateContourPhaseTracking(float phase) {
         float norm = normalizePhase01(phase);
+        long nowElapsed = SystemClock.elapsedRealtime();
         synchronized (contourLock) {
             if (hasMicroContourBaseline) {
                 float prev = normalizePhase01(lastMicroContourPhase);
@@ -618,16 +1108,21 @@ public class HrvForegroundService extends Service {
             }
             lastMicroContourPhase = norm;
             latestCyclePhase = norm;
+            lastPhaseAnchorValue = norm;
+            lastPhaseAnchorElapsedMs = nowElapsed;
             hasMicroContourBaseline = true;
         }
     }
 
     private void resetCycleMetricsState() {
         long now = System.currentTimeMillis();
+        long nowElapsed = SystemClock.elapsedRealtime();
         float startPhase = getServiceContourPhase();
         synchronized (contourLock) {
             lastMicroSliceTimestampMs = now;
             lastMicroContourPhase = startPhase;
+            lastPhaseAnchorValue = startPhase;
+            lastPhaseAnchorElapsedMs = nowElapsed;
             hasMicroContourBaseline = true;
             contourCompletedFullCycles = 0;
             contourTotalFullCycles = 0;
@@ -701,6 +1196,8 @@ public class HrvForegroundService extends Service {
         currentBreathRatio = "1/1";
         synchronized (contourLock) {
             latestCyclePhase = 0.0f;
+            lastPhaseAnchorValue = 0.0f;
+            lastPhaseAnchorElapsedMs = SystemClock.elapsedRealtime();
         }
 
         long derivedPeriodMs = currentModulationPeriodMs > 0L ? currentModulationPeriodMs : DEFAULT_MODULATION_PERIOD_MS;
@@ -730,6 +1227,8 @@ public class HrvForegroundService extends Service {
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
         currentBreathRatio = "1/1";
+        udpBroadcastEnabled.set(false);
+        stopUdpBroadcastScheduler();
         stopAudioAndClock();
 
         synchronized (contourLock) {
@@ -737,6 +1236,8 @@ public class HrvForegroundService extends Service {
             contourCompletedFullCycles = 0;
             contourTotalFullCycles = 0;
             lastMicroSliceTotalCycles = 0;
+            lastPhaseAnchorValue = 0.0f;
+            lastPhaseAnchorElapsedMs = 0L;
         }
 
         synchronized (slidingWindowList) {
@@ -1028,6 +1529,14 @@ public class HrvForegroundService extends Service {
                 float macroPhase = getServiceContourPhase();
                 float currentModulationSec = currentModulationPeriodMs / 1000.0f;
 
+                serviceLastPhimNumeric = macroPhase;
+                serviceLastLfHfNumeric = metrics.lfHfRatio;
+                serviceLastTpNumeric = metrics.totalPower;
+                double iaPct = (metrics.lfPower + metrics.hfPower > 0.0)
+                        ? Math.max(0.0, Math.min(100.0, ((2.0 * metrics.lfPower / (metrics.lfPower + metrics.hfPower)) - 1.0) * 100.0))
+                        : 100.0;
+                serviceLastIaNumeric = iaPct;
+
                 // Усреднённая EMA по микросрезам завершённого макродампа
                 double macroAvgEma = 0.0;
                 synchronized (currentMacroDumpEmaList) {
@@ -1184,8 +1693,11 @@ public class HrvForegroundService extends Service {
             float shiftedPhase = shiftPhaseToWindowEnd(startPhase, totalMs, periodSnapshot);
             synchronized (contourLock) {
                 latestCyclePhase = shiftedPhase;
+                lastPhaseAnchorValue = shiftedPhase;
+                lastPhaseAnchorElapsedMs = SystemClock.elapsedRealtime();
                 suppressStalePhaseCorrection = false;
             }
+            serviceLastPhimNumeric = shiftedPhase;
             if (DEBUG && callback != null) {
                 callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, startPhase, shiftedPhase);
             }
@@ -1282,6 +1794,12 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
+                serviceLastLfHfNumeric = metrics.lfHfRatio;
+                serviceLastTpNumeric = metrics.totalPower;
+                serviceLastIaNumeric = (metrics.lfPower + metrics.hfPower > 0.0)
+                        ? Math.max(0.0, Math.min(100.0, ((2.0 * metrics.lfPower / (metrics.lfPower + metrics.hfPower)) - 1.0) * 100.0))
+                        : 100.0;
+
                 float phim = endContourPhase;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(isPostiTraceActive);
 
@@ -1352,6 +1870,9 @@ public class HrvForegroundService extends Service {
         isPostiTraceActive = false;
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
+        udpBroadcastEnabled.set(false);
+        stopUdpBroadcastScheduler();
+        stopUdpDiscoveryListener();
         stopAudioAndClock();
         releaseWakeLockSafe();
         super.onDestroy();
