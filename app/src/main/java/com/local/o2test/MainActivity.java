@@ -125,6 +125,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     // Активность UDP-трансляции привязана строго к жизненному циклу сессии (старт/стоп по кнопке «Монитор»)
     private volatile boolean isSessionUdpActive = false;
+    private final AtomicBoolean isUdpTickRunning = new AtomicBoolean(false);
     private final Handler udpBroadcastHandler = new Handler(Looper.getMainLooper());
     private final ExecutorService udpSendExecutor = Executors.newSingleThreadExecutor();
 
@@ -172,11 +173,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private final Runnable udpBroadcastRunnable = new Runnable() {
         @Override
         public void run() {
+            udpBroadcastHandler.removeCallbacks(this);
             if (!isSessionUdpActive) {
+                isUdpTickRunning.set(false);
                 return;
             }
-            sendUdpTelemetryPacketNow();
-            udpBroadcastHandler.postDelayed(this, UDP_BROADCAST_INTERVAL_MS);
+            if (isUdpTickRunning.compareAndSet(false, true)) {
+                try {
+                    sendUdpTelemetryPacketNow();
+                } finally {
+                    isUdpTickRunning.set(false);
+                }
+            }
+            if (isSessionUdpActive && !udpSendExecutor.isShutdown() && !udpSendExecutor.isTerminated()) {
+                udpBroadcastHandler.postDelayed(this, UDP_BROADCAST_INTERVAL_MS);
+            }
         }
     };
 
@@ -909,9 +920,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 lastPhimNumeric = correctionDelta;
                 runOnUiThread(() -> {
                     updatePhimIndexDisplay(correctionDelta);
-                    if (isBound && hrvService != null && isRecording) {
-                        hrvService.adjustServicePhase(correctionDelta);
-                    }
+                    // Обратный вызов hrvService.adjustServicePhase(correctionDelta) убран:
+                    // сервис сам управляет фазой MasterClock и передаёт обновлённое значение.
                     syncCycleMetricsFromService();
                     refreshTwoLineMetricsUi();
                 });
@@ -1832,6 +1842,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
         isSessionUdpActive = false;
+        isUdpTickRunning.set(false);
         stopUdpBroadcastLoop();
         currentBroadcastPhase = 0f;
         lastPhimNumeric = Double.NaN;
@@ -2424,6 +2435,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     @Override
     protected void onDestroy() {
         isSessionUdpActive = false;
+        isUdpTickRunning.set(false);
         stopUdpBroadcastLoop();
         stopUdpDiscoveryListener();
         currentBroadcastPhase = 0f;
