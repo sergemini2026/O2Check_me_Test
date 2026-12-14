@@ -8,7 +8,7 @@ public class BreatheProgressManager {
 
     private boolean isActive = false;
     private float currentDegrees = 360.0f;
-    private long lastFrameTime = 0;
+    private long lastFrameTime = 0L;
 
     // Ровно 5 минут в секундах для каждого цикла (дамп или PSTI)
     private static final float DURATION_CYCLE_SEC = 5.0f * 60.0f;
@@ -25,13 +25,24 @@ public class BreatheProgressManager {
         // Не используется
     }
 
+    private void removeCallbacksSafe() {
+        if (animationRunnable != null) {
+            handler.removeCallbacks(animationRunnable);
+        }
+    }
+
+    private void applyProgressToView() {
+        if (pacerView != null) {
+            float progress = Math.max(0.0f, Math.min(1.0f, currentDegrees / 360.0f));
+            pacerView.setProgress(progress);
+        }
+    }
+
     public void reset() {
         isActive = false;
-        handler.removeCallbacks(animationRunnable);
+        removeCallbacksSafe();
         currentDegrees = 360.0f;
-        if (pacerView != null) {
-            pacerView.setProgress(1.0f);
-        }
+        applyProgressToView();
     }
 
     /**
@@ -41,11 +52,7 @@ public class BreatheProgressManager {
         isActive = true;
         currentDegrees = 360.0f;
         lastFrameTime = System.currentTimeMillis();
-
-        if (pacerView != null) {
-            pacerView.setProgress(1.0f);
-        }
-
+        applyProgressToView();
         startLoop();
     }
 
@@ -56,15 +63,13 @@ public class BreatheProgressManager {
         isActive = true;
         currentDegrees = 360.0f;
         lastFrameTime = System.currentTimeMillis();
-        if (pacerView != null) {
-            pacerView.setProgress(1.0f);
-        }
+        applyProgressToView();
         startLoop();
     }
 
     public void stop() {
         isActive = false;
-        handler.removeCallbacks(animationRunnable);
+        removeCallbacksSafe();
         reset();
     }
 
@@ -84,10 +89,7 @@ public class BreatheProgressManager {
      */
     public void attachView(BreatheAnimationView newPacerView) {
         this.pacerView = newPacerView;
-        if (this.pacerView != null) {
-            float progress = Math.max(0.0f, Math.min(1.0f, currentDegrees / 360.0f));
-            this.pacerView.setProgress(progress);
-        }
+        applyProgressToView();
     }
 
     /**
@@ -95,9 +97,27 @@ public class BreatheProgressManager {
      */
     public void restoreDegrees(float degrees) {
         currentDegrees = Math.max(0.0f, Math.min(360.0f, degrees));
-        if (pacerView != null) {
-            pacerView.setProgress(currentDegrees / 360.0f);
+        applyProgressToView();
+    }
+
+    /**
+     * Синхронизация угла прогресс-бара по прошедшему времени текущего 5-минутного цикла (в секундах).
+     */
+    public void syncWithElapsedSec(float elapsedSec) {
+        float speedDegPerSec = 360.0f / DURATION_CYCLE_SEC;
+        float clampedElapsed = Math.max(0.0f, elapsedSec);
+        float nextDegrees = 360.0f - (speedDegPerSec * clampedElapsed);
+        lastFrameTime = System.currentTimeMillis();
+
+        if (nextDegrees <= 0.0f) {
+            currentDegrees = 0.0f;
+            isActive = false;
+            applyProgressToView();
+            return;
         }
+
+        currentDegrees = nextDegrees;
+        applyProgressToView();
     }
 
     /**
@@ -109,9 +129,7 @@ public class BreatheProgressManager {
         }
         isActive = true;
         lastFrameTime = System.currentTimeMillis();
-        if (pacerView != null) {
-            pacerView.setProgress(Math.max(0.0f, Math.min(1.0f, currentDegrees / 360.0f)));
-        }
+        applyProgressToView();
         startLoop();
     }
 
@@ -120,7 +138,7 @@ public class BreatheProgressManager {
     }
 
     private void startLoop() {
-        handler.removeCallbacks(animationRunnable);
+        removeCallbacksSafe();
         animationRunnable = new Runnable() {
             @Override
             public void run() {
@@ -130,7 +148,14 @@ public class BreatheProgressManager {
                 float dt = (now - lastFrameTime) / 1000.0f;
                 lastFrameTime = now;
 
-                if (dt > 0.2f) dt = 0.05f;
+                if (dt < 0.0f) {
+                    dt = 0.0f;
+                }
+                // При длительной паузе / выходе из сна ограничиваем dt длительностью цикла,
+                // чтобы прогресс соответствовал реальному ходу времени сессии
+                if (dt > DURATION_CYCLE_SEC) {
+                    dt = DURATION_CYCLE_SEC;
+                }
 
                 // Угловая скорость для 5 минут (360 градусов / 300 секунд = 1.2 град/сек)
                 float speedDegPerSec = 360.0f / DURATION_CYCLE_SEC;
@@ -140,16 +165,11 @@ public class BreatheProgressManager {
                 if (currentDegrees <= 0.0f) {
                     currentDegrees = 0.0f;
                     isActive = false; // Дошли до конца и остановились, ожидая внешнего restart() по завершению дампа
-                    if (pacerView != null) {
-                        pacerView.setProgress(0.0f);
-                    }
+                    applyProgressToView();
                     return; // Прекращаем дальнейший пост задержек до нового старта
                 }
 
-                float progress = currentDegrees / 360.0f;
-                if (pacerView != null) {
-                    pacerView.setProgress(progress);
-                }
+                applyProgressToView();
 
                 if (isActive) {
                     handler.postDelayed(this, 30);
