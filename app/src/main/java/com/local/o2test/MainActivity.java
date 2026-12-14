@@ -13,10 +13,7 @@ import android.content.res.Configuration;
 import android.location.LocationManager;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
-import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.Layout;
 import android.text.SpannableString;
@@ -25,22 +22,17 @@ import android.view.WindowManager;
 import android.widget.ScrollView;
 import android.widget.Toast;
 
-import org.json.JSONObject;
-
 import java.io.File;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
-import java.net.InterfaceAddress;
-import java.net.NetworkInterface;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
-import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
@@ -49,7 +41,6 @@ import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity implements O2BleManager.BleListener {
@@ -68,9 +59,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private static final long RATIO_1_2_PERIOD_MS = 18000L;
     private static final long PROGRESS_CYCLE_MS = 300_000L;
 
-    // Параметры UDP-трансляции состояния и метрик для клиента
-    private static final int UDP_BROADCAST_PORT = 45678;
-    private static final long UDP_BROADCAST_INTERVAL_MS = 100L;
     // Порт для приёма discovery-пакетов от клиентов в сети точки доступа (без хардкода IP)
     private static final int UDP_DISCOVERY_PORT = 45679;
     private static final int UDP_DISCOVERY_SOCKET_TIMEOUT_MS = 500;
@@ -116,18 +104,15 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private final List<Double> cycleLfHfValuesList = new ArrayList<>();
     private String currentLfHfDisplayStr = "--";
 
-    // Числовое состояние метрик для телеметрии по UDP (NaN — значение ещё не рассчитано)
+    // Числовое состояние метрик для синхронизации с сервисом (NaN — значение ещё не рассчитано)
     private volatile float currentBroadcastPhase = 0f;
     private volatile double lastPhimNumeric = Double.NaN;
     private volatile double lastLfHfNumeric = Double.NaN;
     private volatile double lastTpNumeric = Double.NaN;
     private volatile double lastIaNumeric = Double.NaN;
 
-    // Активность UDP-трансляции привязана строго к жизненному циклу сессии (старт/стоп по кнопке «Монитор»)
+    // Активность фоновой UDP-трансляции в сервисе привязана к жизненному циклу сессии
     private volatile boolean isSessionUdpActive = false;
-    private final AtomicBoolean isUdpTickRunning = new AtomicBoolean(false);
-    private final Handler udpBroadcastHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService udpSendExecutor = Executors.newSingleThreadExecutor();
 
     // Динамический реестр адресов клиентов, обнаруженных по сети (заполняется по входящим hello-пакетам)
     private final Set<InetAddress> discoveredClientIps = Collections.synchronizedSet(new LinkedHashSet<>());
@@ -170,27 +155,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
 
-    private final Runnable udpBroadcastRunnable = new Runnable() {
-        @Override
-        public void run() {
-            udpBroadcastHandler.removeCallbacks(this);
-            if (!isSessionUdpActive) {
-                isUdpTickRunning.set(false);
-                return;
-            }
-            if (isUdpTickRunning.compareAndSet(false, true)) {
-                try {
-                    sendUdpTelemetryPacketNow();
-                } finally {
-                    isUdpTickRunning.set(false);
-                }
-            }
-            if (isSessionUdpActive && !udpSendExecutor.isShutdown() && !udpSendExecutor.isTerminated()) {
-                udpBroadcastHandler.postDelayed(this, UDP_BROADCAST_INTERVAL_MS);
-            }
-        }
-    };
-
     private static SpannableString getCenteredTitle(String title) {
         SpannableString s = new SpannableString(title);
         s.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), 0, s.length(), 0);
@@ -208,6 +172,25 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.pacerView.updatePhaseExternal(phase);
             }
         };
+    }
+
+    private void syncUdpStateWithService(boolean sendImmediate) {
+        if (isBound && hrvService != null) {
+            hrvService.updateUdpSessionContext(
+                    currentWorkoutMode,
+                    trainingTargetX,
+                    lastPhimNumeric,
+                    lastLfHfNumeric,
+                    lastTpNumeric,
+                    lastIaNumeric,
+                    lastPstiScore,
+                    cachedRmssd
+            );
+            hrvService.setUdpBroadcastActive(isSessionUdpActive);
+            if (sendImmediate) {
+                hrvService.sendUdpTelemetryPacketNow();
+            }
+        }
     }
 
     private final ServiceConnection serviceConnection = new ServiceConnection() {
@@ -269,8 +252,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.btnHeart.setAlpha(isProfileAuthorized && isTrainingSelected ? 1.0f : 0.5f);
             }
             if (isSessionUdpActive) {
-                updateUdpBroadcastLoopState();
-                sendUdpTelemetryPacketNow();
+                syncUdpStateWithService(true);
             }
         }
 
@@ -280,9 +262,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             hrvService = null;
             if (DEBUG) {
                 onLog("[SERVICE] Соединение с сервисом разорвано");
-            }
-            if (isSessionUdpActive) {
-                sendUdpTelemetryPacketNow();
             }
         }
     };
@@ -337,9 +316,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             isExplicitExit = true;
             captureSessionEndSummary();
             isSessionUdpActive = false;
-            stopUdpBroadcastLoop();
             currentBroadcastPhase = 0f;
-            sendUdpTelemetryPacketNow();
+            syncUdpStateWithService(true);
             stopAudioAndClockInService();
             if (ui != null && ui.pacerView != null) ui.pacerView.stopMonitoring();
             finish();
@@ -360,17 +338,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
         } catch (Exception ignored) {
             // Защита при состояниях окна, когда изменение флагов недоступно
-        }
-    }
-
-    private void executeUdpSendTask(Runnable task) {
-        if (task == null || udpSendExecutor.isShutdown() || udpSendExecutor.isTerminated()) {
-            return;
-        }
-        try {
-            udpSendExecutor.execute(task);
-        } catch (RejectedExecutionException ignored) {
-            // Исполнитель уже остановлен или завершает работу — не допускаем падения Activity
         }
     }
 
@@ -462,7 +429,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ? "[РЕЖИМ БЕЗ МОДУЛЯЦИИ] Включен режим без видео- и аудио-модуляции."
                 : "[РЕЖИМ БЕЗ МОДУЛЯЦИИ] Выключен режим без модуляции; видео- и аудио-модуляция восстановлены.");
         if (isSessionUdpActive) {
-            sendUdpTelemetryPacketNow();
+            syncUdpStateWithService(true);
         }
     }
 
@@ -701,7 +668,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     fixedModulationPeriodMs / 1000.0f));
         }
         if (isSessionUdpActive) {
-            sendUdpTelemetryPacketNow();
+            syncUdpStateWithService(true);
         }
     }
 
@@ -781,7 +748,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         SharedPreferences prefs = getSharedPreferences(PREF_NAME, MODE_PRIVATE);
         isSessionUdpActive = false;
-        stopUdpBroadcastLoop();
 
         setContentView(ui.mainLayout);
         // Удерживаем экран включённым постоянно пока программа запущена (без привязки к сессии)
@@ -825,8 +791,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
         }
         if (isSessionUdpActive) {
-            updateUdpBroadcastLoopState();
-            sendUdpTelemetryPacketNow();
+            syncUdpStateWithService(true);
         }
     }
 
@@ -933,7 +898,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         refreshTwoLineMetricsUi();
                     });
                     if (isSessionUdpActive) {
-                        sendUdpTelemetryPacketNow();
+                        syncUdpStateWithService(true);
                     }
                 }
             }
@@ -965,7 +930,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     refreshTwoLineMetricsUi();
                 });
                 if (isSessionUdpActive) {
-                    sendUdpTelemetryPacketNow();
+                    syncUdpStateWithService(true);
                 }
             }
 
@@ -1122,7 +1087,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 }
 
                 if (isSessionUdpActive) {
-                    sendUdpTelemetryPacketNow();
+                    syncUdpStateWithService(true);
                 }
             }
         };
@@ -1159,7 +1124,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 modulationManager.applyModulation(hrvService, isBound);
                 onLog(String.format(Locale.US, "[МОДУЛЯЦИЯ] Период изменен пользователем: %.1f сек", value));
                 if (isSessionUdpActive) {
-                    sendUdpTelemetryPacketNow();
+                    syncUdpStateWithService(true);
                 }
             });
         }
@@ -1244,9 +1209,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 isExplicitExit = true;
                 captureSessionEndSummary();
                 isSessionUdpActive = false;
-                stopUdpBroadcastLoop();
                 currentBroadcastPhase = 0f;
-                sendUdpTelemetryPacketNow();
+                syncUdpStateWithService(true);
                 stopAudioAndClockInService();
                 if (ui != null && ui.pacerView != null) {
                     ui.pacerView.stopMonitoring();
@@ -1361,7 +1325,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                             }
 
                             if (isSessionUdpActive) {
-                                sendUdpTelemetryPacketNow();
+                                syncUdpStateWithService(true);
                             }
 
                             if (isRecording) {
@@ -1612,7 +1576,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 updatePacerPeriodRegulatorState();
 
                 if (isSessionUdpActive) {
-                    sendUdpTelemetryPacketNow();
+                    syncUdpStateWithService(true);
                 }
 
                 if (DEBUG) {
@@ -1656,7 +1620,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     onLog("[GATEKEEPER] Активный профиль удален. Сессия завершена.");
                     Toast.makeText(MainActivity.this, "Активный профиль был удален. Сессия остановлена.", Toast.LENGTH_LONG).show();
                     if (isSessionUdpActive) {
-                        sendUdpTelemetryPacketNow();
+                        syncUdpStateWithService(true);
                     }
                 }
             }
@@ -1809,8 +1773,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
 
         isSessionUdpActive = true;
-        updateUdpBroadcastLoopState();
-        sendUdpTelemetryPacketNow();
+        syncUdpStateWithService(true);
     }
 
     private void startClockAndPacerAfterCalibration(float initialPhase) {
@@ -1819,7 +1782,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         currentBroadcastPhase = wrapPhase01(initialPhase);
         hrvService.startAudioAndClock(MainActivity.this, initialPhase, createPacerTickListener());
         if (isSessionUdpActive) {
-            sendUdpTelemetryPacketNow();
+            syncUdpStateWithService(true);
         }
     }
 
@@ -1847,7 +1810,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updatePresetButtonsState();
         onLog("[PSTI] Модуляция остановлена. Запуск замера индекса консолидации барорефлекса PSTI в сервисе...");
         if (isSessionUdpActive) {
-            sendUdpTelemetryPacketNow();
+            syncUdpStateWithService(true);
         }
     }
 
@@ -1874,8 +1837,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
         isSessionUdpActive = false;
-        isUdpTickRunning.set(false);
-        stopUdpBroadcastLoop();
         currentBroadcastPhase = 0f;
         lastPhimNumeric = Double.NaN;
         lastLfHfNumeric = Double.NaN;
@@ -1947,7 +1908,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.pacerView.setPointerValue(modulationManager.getModulationPeriodSec());
             }
         }
-        sendUdpTelemetryPacketNow();
+        syncUdpStateWithService(true);
 
         if (ui.btnHeart != null) {
             ui.btnHeart.setAlpha(isProfileAuthorized && isTrainingSelected ? 1.0f : 0.5f);
@@ -2245,233 +2206,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     }
 
-    private void updateUdpBroadcastLoopState() {
-        udpBroadcastHandler.removeCallbacks(udpBroadcastRunnable);
-        if (isSessionUdpActive && !udpSendExecutor.isShutdown() && !udpSendExecutor.isTerminated()) {
-            udpBroadcastHandler.postDelayed(udpBroadcastRunnable, UDP_BROADCAST_INTERVAL_MS);
-        }
-    }
-
-    private void stopUdpBroadcastLoop() {
-        udpBroadcastHandler.removeCallbacks(udpBroadcastRunnable);
-    }
-
-    private void sendUdpTelemetryPacketNow() {
-        final boolean broadcastActive = isSessionUdpActive;
-        final boolean soloMode = !broadcastActive;
-        final boolean isPstiPhase = isBound && hrvService != null && hrvService.isPostiTraceActive();
-        final boolean withoutModActive = isBound && hrvService != null && hrvService.isWithoutModulationMode();
-        final boolean modulationActive = isRecording && isCalibrationCompleted && !isPstiPhase && !withoutModActive;
-
-        long periodMs = (isBound && hrvService != null && hrvService.getModulationPeriodMs() > 0L)
-                ? hrvService.getModulationPeriodMs()
-                : fixedModulationPeriodMs;
-        if (periodMs <= 0L && modulationManager != null && modulationManager.getModulationPeriodMs() > 0L) {
-            periodMs = modulationManager.getModulationPeriodMs();
-        }
-        if (periodMs <= 0L) {
-            periodMs = DEFAULT_MODULATION_PERIOD_MS;
-        }
-        final float periodSec = periodMs / 1000.0f;
-        final float phase = modulationActive ? wrapPhase01(currentBroadcastPhase) : 0f;
-        final String ratio = "1/2".equals(currentBreathRatio) ? "1/2" : "1/1";
-        final long masterElapsedMs = SystemClock.elapsedRealtime();
-
-        final String workoutMode = currentWorkoutMode != null ? currentWorkoutMode : "Базовый мониторинг";
-        final int blockNumber = Math.max(1, currentBlockNumber);
-        final int blockTotal = Math.max(1, trainingTargetX);
-        final String phaseMode = isPstiPhase ? "Тест PSTI" : "Тренировка";
-
-        final double phimVal = lastPhimNumeric;
-        final double lfHfVal = lastLfHfNumeric;
-        final double tpVal = lastTpNumeric;
-        final double iaVal = lastIaNumeric;
-        final double pstiVal = lastPstiScore;
-
-        // Снимаем текущие значения метрик, уже сформированные для UI мастера:
-        // - RMSSD берём из cachedRmssd (в формате мастера, например "42.3 ms" или "--")
-        // - CTp, CTd и RtRt берём из lastCtpNumeric, lastCtdNumeric и lastRtRtNumeric (NaN, если не рассчитаны или в фазе PSTI)
-        final String rmssdStr = cachedRmssd;
-        final double ctpVal = lastCtpNumeric;
-        final double ctdVal = lastCtdNumeric;
-        final double rtRtVal = lastRtRtNumeric;
-
-        executeUdpSendTask(() -> {
-            try {
-                JSONObject json = new JSONObject();
-                json.put("broadcastActive", broadcastActive);
-                json.put("soloMode", soloMode);
-                json.put("modulationActive", modulationActive);
-                json.put("phase", (double) phase);
-                json.put("ratio", ratio);
-                json.put("periodSec", (double) periodSec);
-                json.put("masterElapsedMs", masterElapsedMs);
-
-                json.put("workoutMode", workoutMode);
-                json.put("modeName", workoutMode);
-                json.put("blockNumber", blockNumber);
-                json.put("blockIndex", blockNumber);
-                json.put("blockTotal", blockTotal);
-                json.put("isPstiPhase", isPstiPhase);
-                json.put("phaseMode", phaseMode);
-
-                if (!Double.isNaN(phimVal) && !Double.isInfinite(phimVal)) {
-                    json.put("phim", phimVal);
-                    json.put("Phm", phimVal);
-                }
-                if (!Double.isNaN(lfHfVal) && !Double.isInfinite(lfHfVal)) {
-                    json.put("lfHfRatio", lfHfVal);
-                    json.put("lfHf50", lfHfVal);
-                }
-                if (!Double.isNaN(tpVal) && !Double.isInfinite(tpVal)) {
-                    json.put("totalPower", tpVal);
-                    json.put("tp", tpVal);
-                }
-                if (!Double.isNaN(iaVal) && !Double.isInfinite(iaVal)) {
-                    json.put("stressIndex", iaVal);
-                    json.put("ia", iaVal);
-                }
-                if (!Double.isNaN(pstiVal) && !Double.isInfinite(pstiVal)) {
-                    json.put("pstiScore", pstiVal);
-                    json.put("psti", pstiVal);
-                }
-
-                // Передаём RMSSD строкой как в UI мастера (при отсутствии значения отправляем "--")
-                json.put("rmssd", (rmssdStr != null && !rmssdStr.trim().isEmpty()) ? rmssdStr.trim() : "--");
-
-                // Числовые CTp, CTd и RtRt кладём в JSON только если они валидны (не NaN/Infinite);
-                // при сбросе в мастере (например, в фазе "Тест PSTI" или при остановке) ключи отсутствуют -> клиент выведет "--" / "--/--"
-                if (!Double.isNaN(ctpVal) && !Double.isInfinite(ctpVal)) {
-                    json.put("ctp", ctpVal);
-                }
-                if (!Double.isNaN(ctdVal) && !Double.isInfinite(ctdVal)) {
-                    json.put("ctd", ctdVal);
-                }
-                if (!Double.isNaN(rtRtVal) && !Double.isInfinite(rtRtVal)) {
-                    json.put("rtRt", rtRtVal);
-                }
-
-                byte[] payloadBytes = json.toString().getBytes(StandardCharsets.UTF_8);
-                Set<InetAddress> targets = collectUdpTargetAddresses();
-
-                int sentCount = 0;
-                String lastSendError = null;
-
-                try (DatagramSocket socket = new DatagramSocket()) {
-                    socket.setBroadcast(true);
-                    for (InetAddress target : targets) {
-                        try {
-                            DatagramPacket packet = new DatagramPacket(
-                                    payloadBytes,
-                                    payloadBytes.length,
-                                    target,
-                                    UDP_BROADCAST_PORT
-                            );
-                            socket.send(packet);
-                            sentCount++;
-                        } catch (Exception sendEx) {
-                            // Изолируем ошибку по конкретному адресу/интерфейсу (например, ENETUNREACH),
-                            // чтобы остальные адреса подсети и клиентов продолжали получать пакеты.
-                            lastSendError = target.getHostAddress() + " -> " + sendEx.getMessage();
-                        }
-                    }
-                }
-
-                if (sentCount == 0 && lastSendError != null) {
-                    onLog("[UDP ОШИБКА] Не удалось отправить пакет ни по одному адресу (" + lastSendError + ")");
-                }
-            } catch (Exception e) {
-                onLog("[UDP ОШИБКА] Не удалось отправить пакет: " + e.getMessage());
-            }
-        });
-    }
-
-    private Set<InetAddress> collectUdpTargetAddresses() {
-        Set<InetAddress> targets = new LinkedHashSet<>();
-        try {
-            targets.add(InetAddress.getByName("127.0.0.1"));
-        } catch (Exception ignored) {
-        }
-
-        // Адреса клиентов, приславших discovery-пакет в текущей сети
-        synchronized (discoveredClientIps) {
-            targets.addAll(discoveredClientIps);
-        }
-
-        try {
-            targets.add(InetAddress.getByName("255.255.255.255"));
-        } catch (Exception ignored) {
-        }
-
-        try {
-            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
-            if (interfaces != null) {
-                while (interfaces.hasMoreElements()) {
-                    NetworkInterface ni = interfaces.nextElement();
-                    if (!ni.isUp() || ni.isLoopback()) {
-                        continue;
-                    }
-                    for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
-                        InetAddress broadcast = ia.getBroadcast();
-                        if (broadcast != null) {
-                            targets.add(broadcast);
-                        }
-                        // Запасной расчёт направленного IPv4 broadcast по маске подсети,
-                        // если интерфейс точки доступа не возвращает ia.getBroadcast().
-                        InetAddress computedBroadcast = computeIpv4Broadcast(
-                                ia.getAddress(),
-                                ia.getNetworkPrefixLength()
-                        );
-                        if (computedBroadcast != null) {
-                            targets.add(computedBroadcast);
-                        }
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        return targets;
-    }
-
-    private static InetAddress computeIpv4Broadcast(InetAddress addr, short prefixLength) {
-        if (addr == null || prefixLength <= 0 || prefixLength > 32) {
-            return null;
-        }
-        byte[] ipBytes = addr.getAddress();
-        if (ipBytes == null || ipBytes.length != 4) {
-            return null;
-        }
-        int mask = (prefixLength == 32) ? 0xFFFFFFFF : (-1 << (32 - prefixLength));
-        int ipInt = ((ipBytes[0] & 0xFF) << 24)
-                | ((ipBytes[1] & 0xFF) << 16)
-                | ((ipBytes[2] & 0xFF) << 8)
-                | (ipBytes[3] & 0xFF);
-        int broadcastInt = ipInt | (~mask);
-
-        byte[] out = new byte[]{
-                (byte) ((broadcastInt >>> 24) & 0xFF),
-                (byte) ((broadcastInt >>> 16) & 0xFF),
-                (byte) ((broadcastInt >>> 8) & 0xFF),
-                (byte) (broadcastInt & 0xFF)
-        };
-        try {
-            return InetAddress.getByAddress(out);
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
     @Override
     protected void onDestroy() {
         isSessionUdpActive = false;
-        isUdpTickRunning.set(false);
-        stopUdpBroadcastLoop();
         stopUdpDiscoveryListener();
         currentBroadcastPhase = 0f;
 
-        // Отправляем финальный пакет до остановки udpSendExecutor, чтобы избежать RejectedExecutionException
-        if (!udpSendExecutor.isShutdown() && !udpSendExecutor.isTerminated()) {
-            sendUdpTelemetryPacketNow();
+        if (isBound && hrvService != null) {
+            syncUdpStateWithService(true);
         }
 
         if (ui != null && ui.pacerView != null) {
@@ -2487,7 +2229,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             if (polarManager != null) polarManager.disconnect();
         }
 
-        udpSendExecutor.shutdownNow();
         setKeepScreenOnSafe(false);
         super.onDestroy();
     }
