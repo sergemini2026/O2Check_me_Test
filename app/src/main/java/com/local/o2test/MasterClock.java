@@ -9,6 +9,7 @@ public class MasterClock {
     private static final long DEFAULT_DURATION_MS = 12000L;
     private static final long MIN_DURATION_MS = 6000L;
     private static final long MAX_DURATION_MS = 18000L;
+    private static final long MAX_DURATION_STEP_MS = 250L;
     private static final float MIN_PHASE_LEAD_OFFSET = -0.45f;
     private static final float MAX_PHASE_LEAD_OFFSET = 0.45f;
 
@@ -121,6 +122,16 @@ public class MasterClock {
         }
     }
 
+    private static long stepDurationSmoothly(long currentMs, long desiredMs) {
+        long clampedDesired = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, desiredMs));
+        long diff = clampedDesired - currentMs;
+        if (diff == 0L) {
+            return currentMs;
+        }
+        long step = (long) (Math.signum(diff) * Math.min(Math.abs(diff), MAX_DURATION_STEP_MS));
+        return Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, currentMs + step));
+    }
+
     private void createAndStartAnimator(float startPhase, long durationMs) {
         if (!isRunning) return;
 
@@ -150,22 +161,23 @@ public class MasterClock {
                 long currentBase = baseDurationMs;
                 long target = targetDurationMs;
                 long correctionDur = phaseCorrectionDurationMs;
+                boolean atCycleBoundary = (phase < 0.05f || phase > 0.95f);
 
                 if (correctionDur > 0L) {
                     if (animation.getDuration() != correctionDur) {
                         animation.setDuration(correctionDur);
                     }
-                    // Возвращаем базовую длительность при прохождении границы цикла
-                    if (phase < 0.05f || phase > 0.95f) {
+                    // На границе цикла завершаем фазовую коррекцию и плавно подтягиваем baseDurationMs к targetDurationMs
+                    if (atCycleBoundary) {
                         phaseCorrectionDurationMs = 0L;
-                        animation.setDuration(currentBase);
+                        long updatedBase = stepDurationSmoothly(currentBase, target);
+                        baseDurationMs = updatedBase;
+                        animation.setDuration(updatedBase);
                     }
                 } else if (currentBase != target) {
                     // Плавное приближение baseDurationMs к targetDurationMs на границах циклов
-                    if (phase < 0.05f || phase > 0.95f) {
-                        long diff = target - currentBase;
-                        long step = (long) (Math.signum(diff) * Math.min(Math.abs(diff), 250L));
-                        long updatedBase = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, currentBase + step));
+                    if (atCycleBoundary) {
+                        long updatedBase = stepDurationSmoothly(currentBase, target);
                         baseDurationMs = updatedBase;
                         animation.setDuration(updatedBase);
                     }
