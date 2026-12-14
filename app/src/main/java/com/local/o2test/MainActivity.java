@@ -787,6 +787,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
         syncChartWithCurrentSession();
         syncProgressManagerWithSessionTime();
+        if (isRecording && isCalibrationCompleted && isBound && hrvService != null) {
+            boolean isPostiActive = hrvService.isPostiTraceActive();
+            boolean isWithoutModActive = hrvService.isWithoutModulationMode();
+            if (!isPostiActive && !isWithoutModActive && ui != null && ui.pacerView != null) {
+                ui.pacerView.setBreathRatio(currentBreathRatio);
+                ui.pacerView.updatePhaseExternal(wrapPhase01(currentBroadcastPhase));
+            }
+        }
         if (isSessionUdpActive) {
             updateUdpBroadcastLoopState();
             sendUdpTelemetryPacketNow();
@@ -914,14 +922,16 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
             @Override
             public void onPhaseCorrectionCalculated(float correctionDelta) {
-                if (!isBound || hrvService == null || !hrvService.isWithoutModulationMode()) {
-                    currentBroadcastPhase = wrapPhase01(correctionDelta);
+                if (Float.isNaN(correctionDelta) || Float.isInfinite(correctionDelta)) {
+                    return;
                 }
-                lastPhimNumeric = correctionDelta;
+                final float safePhase = wrapPhase01(correctionDelta);
+                if (!isBound || hrvService == null || !hrvService.isWithoutModulationMode()) {
+                    currentBroadcastPhase = safePhase;
+                }
+                lastPhimNumeric = safePhase;
                 runOnUiThread(() -> {
-                    updatePhimIndexDisplay(correctionDelta);
-                    // Обратный вызов hrvService.adjustServicePhase(correctionDelta) убран:
-                    // сервис сам управляет фазой MasterClock и передаёт обновлённое значение.
+                    updatePhimIndexDisplay(safePhase);
                     syncCycleMetricsFromService();
                     refreshTwoLineMetricsUi();
                 });
@@ -2077,12 +2087,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                     updateWithoutModulationButtonAvailability();
                                     updatePresetButtonsState();
 
-                                    // Сначала запускаем часы/пейсер, затем передаем фазу в активный MasterClock
+                                    // Запускаем часы/пейсер с начальной фазой initialPhase без лишнего adjustServicePhase
                                     startClockAndPacerAfterCalibration(initialPhase);
-
-                                    if (isBound && hrvService != null) {
-                                        hrvService.adjustServicePhase(initialPhase);
-                                    }
 
                                     if (ui.tvStatusValue != null) {
                                         ui.tvStatusValue.postDelayed(() -> updateRightPanelStatus(), 1000);
