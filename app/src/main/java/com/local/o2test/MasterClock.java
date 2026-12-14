@@ -25,6 +25,12 @@ public class MasterClock {
     private volatile long baseDurationMs = DEFAULT_DURATION_MS;
     private volatile long targetDurationMs = DEFAULT_DURATION_MS;
 
+    // Временная скорректированная длительность цикла при автокоррекции фазы (0L — коррекция не активна)
+    private volatile long phaseCorrectionDurationMs = 0L;
+
+    // Флаг защиты обработчика обновления аниматора от повторного входа
+    private volatile boolean isUpdatingAnimation = false;
+
     public interface MasterClockListener {
         void onTick(float phase);
     }
@@ -94,6 +100,8 @@ public class MasterClock {
     public void start(float initialPhase) {
         if (isRunning) return;
         isRunning = true;
+        phaseCorrectionDurationMs = 0L;
+        isUpdatingAnimation = false;
 
         final float normalizedPhase = normalizePhase01(initialPhase);
         currentPhaseValue = normalizedPhase;
@@ -129,30 +137,46 @@ public class MasterClock {
         animator.setInterpolator(new LinearInterpolator());
         animator.setRepeatCount(ValueAnimator.INFINITE);
         animator.addUpdateListener(animation -> {
-            if (!isRunning || clockAnimator != animation) return;
-            Object animVal = animation.getAnimatedValue();
-            if (!(animVal instanceof Float)) return;
+            if (!isRunning || clockAnimator != animation || isUpdatingAnimation) return;
+            isUpdatingAnimation = true;
+            try {
+                Object animVal = animation.getAnimatedValue();
+                if (!(animVal instanceof Float)) return;
 
-            float val = (float) animVal;
-            float phase = normalizePhase01(val);
-            currentPhaseValue = phase;
+                float val = (float) animVal;
+                float phase = normalizePhase01(val);
+                currentPhaseValue = phase;
 
-            // Плавное приближение baseDurationMs к targetDurationMs на границах циклов
-            long currentBase = baseDurationMs;
-            long target = targetDurationMs;
-            if (currentBase != target) {
-                if (phase < 0.05f || phase > 0.95f) {
-                    long diff = target - currentBase;
-                    long step = (long) Math.signum(diff) * Math.min(Math.abs(diff), 250L);
-                    long updatedBase = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, currentBase + step));
-                    baseDurationMs = updatedBase;
-                    animation.setDuration(updatedBase);
+                long currentBase = baseDurationMs;
+                long target = targetDurationMs;
+                long correctionDur = phaseCorrectionDurationMs;
+
+                if (correctionDur > 0L) {
+                    if (animation.getDuration() != correctionDur) {
+                        animation.setDuration(correctionDur);
+                    }
+                    // Возвращаем базовую длительность при прохождении границы цикла
+                    if (phase < 0.05f || phase > 0.95f) {
+                        phaseCorrectionDurationMs = 0L;
+                        animation.setDuration(currentBase);
+                    }
+                } else if (currentBase != target) {
+                    // Плавное приближение baseDurationMs к targetDurationMs на границах циклов
+                    if (phase < 0.05f || phase > 0.95f) {
+                        long diff = target - currentBase;
+                        long step = (long) (Math.signum(diff) * Math.min(Math.abs(diff), 250L));
+                        long updatedBase = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, currentBase + step));
+                        baseDurationMs = updatedBase;
+                        animation.setDuration(updatedBase);
+                    }
                 }
-            }
 
-            MasterClockListener activeListener = listener;
-            if (activeListener != null && isRunning) {
-                activeListener.onTick(phase);
+                MasterClockListener activeListener = listener;
+                if (activeListener != null && isRunning) {
+                    activeListener.onTick(phase);
+                }
+            } finally {
+                isUpdatingAnimation = false;
             }
         });
 
@@ -161,7 +185,7 @@ public class MasterClock {
     }
 
     /**
-     * Сверхмягкая фазовая автокоррекция с учетом упреждения фазы без разрывов анимации.
+     * Сверхмягкая фазовая автокоррекция с учетом упреждения фазы без пересоздания аниматора.
      */
     public void adjustPhase(float targetPhase) {
         if (!isRunning) return;
@@ -169,38 +193,41 @@ public class MasterClock {
         final float lead = phaseLeadOffset;
         float normTarget = normalizePhase01(targetPhase + lead);
 
-        Runnable adjustTask = () -> {
-            if (!isRunning || clockAnimator == null || !clockAnimator.isRunning()) return;
+        float currentPhaseNow = currentPhaseValue;
+        float diff = normTarget - currentPhaseNow;
+        if (diff > 0.5f) diff -= 1.0f;
+        if (diff < -0.5f) diff += 1.0f;
 
-            float currentPhaseNow = currentPhaseValue;
-            float diff = normTarget - currentPhaseNow;
-            if (diff > 0.5f) diff -= 1.0f;
-            if (diff < -0.5f) diff += 1.0f;
+        if (Math.abs(diff) < 0.02f) return;
 
-            if (Math.abs(diff) < 0.02f) return;
+        long currentBase = baseDurationMs;
+        long adjustedDuration = (long) (currentBase * (1.0f - (diff * 0.4f)));
 
-            long currentBase = baseDurationMs;
-            long adjustedDuration = (long) (currentBase * (1.0f - (diff * 0.4f)));
+        long minLimit = Math.max(MIN_DURATION_MS, (long) (currentBase * 0.85f));
+        long maxLimit = Math.min(MAX_DURATION_MS, (long) (currentBase * 1.15f));
+        if (adjustedDuration < minLimit) adjustedDuration = minLimit;
+        if (adjustedDuration > maxLimit) adjustedDuration = maxLimit;
 
-            long minLimit = (long) (currentBase * 0.85f);
-            long maxLimit = (long) (currentBase * 1.15f);
-            if (adjustedDuration < minLimit) adjustedDuration = minLimit;
-            if (adjustedDuration > maxLimit) adjustedDuration = maxLimit;
+        phaseCorrectionDurationMs = adjustedDuration;
 
-            Object animVal = clockAnimator.getAnimatedValue();
-            float currentAnimatedValue = (animVal instanceof Float) ? normalizePhase01((float) animVal) : currentPhaseNow;
-            createAndStartAnimator(currentAnimatedValue, adjustedDuration);
+        final long finalAdjustedDuration = adjustedDuration;
+        Runnable applyDurationTask = () -> {
+            if (isRunning && clockAnimator != null && clockAnimator.isRunning()) {
+                clockAnimator.setDuration(finalAdjustedDuration);
+            }
         };
 
         if (Looper.myLooper() == Looper.getMainLooper()) {
-            adjustTask.run();
+            applyDurationTask.run();
         } else {
-            mainHandler.post(adjustTask);
+            mainHandler.post(applyDurationTask);
         }
     }
 
     public void stop() {
         isRunning = false;
+        phaseCorrectionDurationMs = 0L;
+        isUpdatingAnimation = false;
         mainHandler.removeCallbacksAndMessages(null);
 
         Runnable stopTask = () -> {
