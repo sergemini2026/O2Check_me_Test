@@ -197,8 +197,14 @@ public class HrvForegroundService extends Service {
     }
 
     private void startForegroundServiceInternal() {
-        if (wakeLock != null && !wakeLock.isHeld()) {
-            wakeLock.acquire();
+        try {
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire();
+            }
+        } catch (Exception e) {
+            if (DEBUG) {
+                Log.w(TAG, "[WAKELOCK] Ошибка при захвате WakeLock: " + e.getMessage());
+            }
         }
 
         Notification notification = buildNotification("Мониторинг ВСР активен...");
@@ -209,11 +215,21 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    private void releaseWakeLockSafe() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception e) {
+            if (DEBUG) {
+                Log.w(TAG, "[WAKELOCK] Ошибка при освобождении WakeLock: " + e.getMessage());
+            }
+        }
+    }
+
     private void stopForegroundServiceInternal() {
         stopAudioAndClock();
-        if (wakeLock != null && wakeLock.isHeld()) {
-            wakeLock.release();
-        }
+        releaseWakeLockSafe();
         stopForeground(true);
         stopSelf();
     }
@@ -385,11 +401,15 @@ public class HrvForegroundService extends Service {
                 serviceAudioEngine.stop();
                 serviceAudioEngine = null;
             }
-            serviceAudioEngine = new AudioPacerEngine(this, currentAudioResId);
-            serviceAudioEngine.setBreathRatio(currentBreathRatio);
-            serviceAudioEngine.prepareAsync(() -> {
-                if (serviceAudioEngine != null && isRecording && !isPostiTraceActive && !withoutModulationMode) {
-                    serviceAudioEngine.start();
+            AudioPacerEngine engine = new AudioPacerEngine(this, currentAudioResId);
+            engine.setBreathRatio(currentBreathRatio);
+            serviceAudioEngine = engine;
+            engine.prepareAsync(() -> {
+                if (serviceAudioEngine == engine
+                        && isRecording
+                        && !isPostiTraceActive
+                        && !withoutModulationMode) {
+                    engine.start();
                 }
             });
         }
@@ -411,36 +431,48 @@ public class HrvForegroundService extends Service {
     public void startAudioAndClock(Context context, float initialPhase, MasterClock.MasterClockListener tickListener) {
         stopAudioAndClock();
 
-        serviceAudioEngine = new AudioPacerEngine(context, currentAudioResId);
-        serviceAudioEngine.setBreathRatio(currentBreathRatio);
-        serviceAudioEngine.prepareAsync(() -> {
-            if (serviceAudioEngine != null && isRecording) {
-                serviceAudioEngine.start();
-            }
-        });
+        if (!isRecording || isPostiTraceActive || withoutModulationMode) {
+            return;
+        }
 
-        serviceMasterClock = new MasterClock(phase -> {
-            updateContourPhaseTracking(phase);
-            if (serviceAudioEngine != null) {
-                serviceAudioEngine.updatePhase(phase);
-            }
-            if (tickListener != null) {
-                tickListener.onTick(phase);
-            }
-        });
-
-        serviceMasterClock.setBaseDurationMs(currentModulationPeriodMs);
-        serviceMasterClock.start(initialPhase);
+        final float safeInitialPhase = normalizePhase01(initialPhase);
 
         synchronized (contourLock) {
-            float normStart = normalizePhase01(initialPhase);
-            lastMicroContourPhase = normStart;
-            latestCyclePhase = normStart;
+            lastMicroContourPhase = safeInitialPhase;
+            latestCyclePhase = safeInitialPhase;
             hasMicroContourBaseline = true;
             lastMicroSliceTotalCycles = contourTotalFullCycles;
             lastMicroSliceTimestampMs = System.currentTimeMillis();
             contourActive = true;
         }
+
+        AudioPacerEngine engine = new AudioPacerEngine(context, currentAudioResId);
+        engine.setBreathRatio(currentBreathRatio);
+        serviceAudioEngine = engine;
+        engine.prepareAsync(() -> {
+            if (serviceAudioEngine == engine
+                    && isRecording
+                    && !isPostiTraceActive
+                    && !withoutModulationMode) {
+                engine.start();
+            }
+        });
+
+        MasterClock clock = new MasterClock(phase -> {
+            float normPhase = normalizePhase01(phase);
+            updateContourPhaseTracking(normPhase);
+            AudioPacerEngine activeEngine = serviceAudioEngine;
+            if (activeEngine != null && isRecording && !isPostiTraceActive && !withoutModulationMode) {
+                activeEngine.updatePhase(normPhase);
+            }
+            if (tickListener != null) {
+                tickListener.onTick(normPhase);
+            }
+        });
+        serviceMasterClock = clock;
+
+        clock.setBaseDurationMs(currentModulationPeriodMs);
+        clock.start(safeInitialPhase);
     }
 
     public void adjustServicePhase(float targetPhase) {
@@ -467,13 +499,15 @@ public class HrvForegroundService extends Service {
         synchronized (contourLock) {
             contourActive = false;
         }
-        if (serviceMasterClock != null) {
-            serviceMasterClock.stop();
-            serviceMasterClock = null;
+        MasterClock clock = serviceMasterClock;
+        serviceMasterClock = null;
+        if (clock != null) {
+            clock.stop();
         }
-        if (serviceAudioEngine != null) {
-            serviceAudioEngine.stop();
-            serviceAudioEngine = null;
+        AudioPacerEngine engine = serviceAudioEngine;
+        serviceAudioEngine = null;
+        if (engine != null) {
+            engine.stop();
         }
     }
 
@@ -1237,10 +1271,11 @@ public class HrvForegroundService extends Service {
 
     @Override
     public void onDestroy() {
+        isRecording = false;
+        isPostiTraceActive = false;
+        withoutModulationMode = false;
         stopAudioAndClock();
-        if (wakeLock != null && wakeLock.isHeld()) {
-            wakeLock.release();
-        }
+        releaseWakeLockSafe();
         super.onDestroy();
     }
 }
