@@ -22,6 +22,8 @@ public class MasterClock {
     private volatile MasterClockListener listener;
     private volatile float currentPhaseValue = 0f;
     private volatile long lastTickElapsedMs = 0L;
+    private volatile long lastAnchorElapsedMs = 0L;
+    private volatile float lastAnchorPhase = 0.0f;
 
     // Коэффициент упреждения фазы при автокоррекции (по умолчанию +30% цикла)
     private volatile float phaseLeadOffset = 0.30f;
@@ -75,6 +77,40 @@ public class MasterClock {
         return p;
     }
 
+    private long getActiveDurationClampedLocked() {
+        long active = (phaseCorrectionDurationMs > 0L) ? phaseCorrectionDurationMs : baseDurationMs;
+        if (active <= 0L) {
+            active = DEFAULT_DURATION_MS;
+        }
+        return Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, active));
+    }
+
+    private void updateAnchorLocked(float phase, long nowMs) {
+        float norm = normalizePhase01(phase);
+        currentPhaseValue = norm;
+        lastAnchorPhase = norm;
+        lastAnchorElapsedMs = nowMs;
+    }
+
+    private float computeAndSyncPhaseLocked(long nowMs) {
+        float basePhase = normalizePhase01(currentPhaseValue);
+        if (!isRunning) {
+            currentPhaseValue = basePhase;
+            return basePhase;
+        }
+        long anchorMs = lastAnchorElapsedMs;
+        if (anchorMs > 0L && nowMs > anchorMs) {
+            long deltaMs = nowMs - anchorMs;
+            long activeDuration = getActiveDurationClampedLocked();
+            float deltaPhase = (float) ((double) deltaMs / (double) activeDuration);
+            float advancedPhase = normalizePhase01(lastAnchorPhase + deltaPhase);
+            currentPhaseValue = advancedPhase;
+            return advancedPhase;
+        }
+        currentPhaseValue = basePhase;
+        return basePhase;
+    }
+
     public void setPhaseLeadOffset(float offset) {
         if (Float.isNaN(offset) || Float.isInfinite(offset)) {
             return;
@@ -88,6 +124,9 @@ public class MasterClock {
 
     public void setBaseDurationMs(long durationMs) {
         long clamped = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, durationMs));
+        long nowMs = SystemClock.elapsedRealtime();
+        float syncedPhase = computeAndSyncPhaseLocked(nowMs);
+        updateAnchorLocked(syncedPhase, nowMs);
         this.targetDurationMs = clamped;
         if (!isRunning) {
             this.baseDurationMs = clamped;
@@ -99,7 +138,8 @@ public class MasterClock {
     }
 
     public float getCurrentPhaseValue() {
-        return currentPhaseValue;
+        long nowMs = SystemClock.elapsedRealtime();
+        return computeAndSyncPhaseLocked(nowMs);
     }
 
     public void start(float initialPhase) {
@@ -107,10 +147,11 @@ public class MasterClock {
         isRunning = true;
         phaseCorrectionDurationMs = 0L;
         isUpdatingAnimation = false;
-        lastTickElapsedMs = SystemClock.elapsedRealtime();
+        long nowMs = SystemClock.elapsedRealtime();
+        lastTickElapsedMs = nowMs;
 
         final float normalizedPhase = normalizePhase01(initialPhase);
-        currentPhaseValue = normalizedPhase;
+        updateAnchorLocked(normalizedPhase, nowMs);
 
         long startDuration = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, targetDurationMs));
         this.baseDurationMs = startDuration;
@@ -130,7 +171,8 @@ public class MasterClock {
     /**
      * Проверяет, что при isRunning == true аниматор действительно работает и выдаёт тики.
      * Если аниматор отсутствует, остановлен или тики прекратились после отключения/включения экрана —
-     * мягко пересоздаёт аниматор с текущей сохранённой фазой currentPhaseValue.
+     * вычисляет актуальную фазу по монотонно идущему SystemClock.elapsedRealtime() и
+     * мягко пересоздаёт аниматор с актуальной фазой и длительностью.
      */
     public void resumeIfStalled() {
         if (!isRunning) {
@@ -141,6 +183,7 @@ public class MasterClock {
                 return;
             }
             long nowMs = SystemClock.elapsedRealtime();
+            float realPhaseNow = computeAndSyncPhaseLocked(nowMs);
             long lastMs = lastTickElapsedMs;
             long staleThresholdMs = Math.max(250L, baseDurationMs / 12L);
             boolean animatorMissingOrStopped = (clockAnimator == null)
@@ -148,10 +191,11 @@ public class MasterClock {
             boolean ticksStalled = (lastMs > 0L) && ((nowMs - lastMs) > staleThresholdMs);
 
             if (animatorMissingOrStopped || ticksStalled) {
+                updateAnchorLocked(realPhaseNow, nowMs);
                 long resumeDuration = (phaseCorrectionDurationMs > 0L)
                         ? phaseCorrectionDurationMs
                         : baseDurationMs;
-                createAndStartAnimator(currentPhaseValue, resumeDuration);
+                createAndStartAnimator(realPhaseNow, resumeDuration);
             }
         };
 
@@ -180,8 +224,11 @@ public class MasterClock {
             clockAnimator = null;
         }
 
+        long nowStartMs = SystemClock.elapsedRealtime();
         final float safeStart = normalizePhase01(startPhase);
         final long safeDuration = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, durationMs));
+        updateAnchorLocked(safeStart, nowStartMs);
+        lastTickElapsedMs = nowStartMs;
 
         ValueAnimator animator = ValueAnimator.ofFloat(safeStart, safeStart + 1.0f);
         animator.setDuration(safeDuration);
@@ -194,10 +241,11 @@ public class MasterClock {
                 Object animVal = animation.getAnimatedValue();
                 if (!(animVal instanceof Float)) return;
 
-                lastTickElapsedMs = SystemClock.elapsedRealtime();
+                long tickNowMs = SystemClock.elapsedRealtime();
+                lastTickElapsedMs = tickNowMs;
                 float val = (float) animVal;
                 float phase = normalizePhase01(val);
-                currentPhaseValue = phase;
+                updateAnchorLocked(phase, tickNowMs);
 
                 long currentBase = baseDurationMs;
                 long target = targetDurationMs;
@@ -236,7 +284,9 @@ public class MasterClock {
             @Override
             public void onAnimationEnd(Animator animation) {
                 if (isRunning && clockAnimator == animation) {
-                    createAndStartAnimator(currentPhaseValue, baseDurationMs);
+                    long endNowMs = SystemClock.elapsedRealtime();
+                    float syncedPhase = computeAndSyncPhaseLocked(endNowMs);
+                    createAndStartAnimator(syncedPhase, baseDurationMs);
                 }
             }
         });
@@ -251,10 +301,13 @@ public class MasterClock {
     public void adjustPhase(float targetPhase) {
         if (!isRunning) return;
 
+        long nowMs = SystemClock.elapsedRealtime();
+        float currentPhaseNow = computeAndSyncPhaseLocked(nowMs);
+        updateAnchorLocked(currentPhaseNow, nowMs);
+
         final float lead = phaseLeadOffset;
         float normTarget = normalizePhase01(targetPhase + lead);
 
-        float currentPhaseNow = currentPhaseValue;
         float diff = normTarget - currentPhaseNow;
         if (diff > 0.5f) diff -= 1.0f;
         if (diff < -0.5f) diff += 1.0f;
@@ -288,6 +341,8 @@ public class MasterClock {
     public void stop() {
         isRunning = false;
         lastTickElapsedMs = 0L;
+        lastAnchorElapsedMs = 0L;
+        lastAnchorPhase = 0.0f;
         phaseCorrectionDurationMs = 0L;
         isUpdatingAnimation = false;
         mainHandler.removeCallbacksAndMessages(null);
