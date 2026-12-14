@@ -1,8 +1,11 @@
 package com.local.o2test;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.animation.LinearInterpolator;
 
 public class MasterClock {
@@ -18,6 +21,7 @@ public class MasterClock {
     private volatile boolean isRunning = false;
     private volatile MasterClockListener listener;
     private volatile float currentPhaseValue = 0f;
+    private volatile long lastTickElapsedMs = 0L;
 
     // Коэффициент упреждения фазы при автокоррекции (по умолчанию +30% цикла)
     private volatile float phaseLeadOffset = 0.30f;
@@ -103,6 +107,7 @@ public class MasterClock {
         isRunning = true;
         phaseCorrectionDurationMs = 0L;
         isUpdatingAnimation = false;
+        lastTickElapsedMs = SystemClock.elapsedRealtime();
 
         final float normalizedPhase = normalizePhase01(initialPhase);
         currentPhaseValue = normalizedPhase;
@@ -119,6 +124,41 @@ public class MasterClock {
             startTask.run();
         } else {
             mainHandler.post(startTask);
+        }
+    }
+
+    /**
+     * Проверяет, что при isRunning == true аниматор действительно работает и выдаёт тики.
+     * Если аниматор отсутствует, остановлен или тики прекратились после отключения/включения экрана —
+     * мягко пересоздаёт аниматор с текущей сохранённой фазой currentPhaseValue.
+     */
+    public void resumeIfStalled() {
+        if (!isRunning) {
+            return;
+        }
+        Runnable checkTask = () -> {
+            if (!isRunning) {
+                return;
+            }
+            long nowMs = SystemClock.elapsedRealtime();
+            long lastMs = lastTickElapsedMs;
+            long staleThresholdMs = Math.max(250L, baseDurationMs / 12L);
+            boolean animatorMissingOrStopped = (clockAnimator == null)
+                    || (!clockAnimator.isStarted() && !clockAnimator.isRunning());
+            boolean ticksStalled = (lastMs > 0L) && ((nowMs - lastMs) > staleThresholdMs);
+
+            if (animatorMissingOrStopped || ticksStalled) {
+                long resumeDuration = (phaseCorrectionDurationMs > 0L)
+                        ? phaseCorrectionDurationMs
+                        : baseDurationMs;
+                createAndStartAnimator(currentPhaseValue, resumeDuration);
+            }
+        };
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            checkTask.run();
+        } else {
+            mainHandler.post(checkTask);
         }
     }
 
@@ -154,6 +194,7 @@ public class MasterClock {
                 Object animVal = animation.getAnimatedValue();
                 if (!(animVal instanceof Float)) return;
 
+                lastTickElapsedMs = SystemClock.elapsedRealtime();
                 float val = (float) animVal;
                 float phase = normalizePhase01(val);
                 currentPhaseValue = phase;
@@ -189,6 +230,14 @@ public class MasterClock {
                 }
             } finally {
                 isUpdatingAnimation = false;
+            }
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (isRunning && clockAnimator == animation) {
+                    createAndStartAnimator(currentPhaseValue, baseDurationMs);
+                }
             }
         });
 
@@ -238,6 +287,7 @@ public class MasterClock {
 
     public void stop() {
         isRunning = false;
+        lastTickElapsedMs = 0L;
         phaseCorrectionDurationMs = 0L;
         isUpdatingAnimation = false;
         mainHandler.removeCallbacksAndMessages(null);
