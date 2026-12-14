@@ -2,13 +2,14 @@ package com.local.o2test;
 
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 
 public class BreatheProgressManager {
     private BreatheAnimationView pacerView;
 
-    private boolean isActive = false;
-    private float currentDegrees = 360.0f;
-    private long lastFrameTime = 0L;
+    private volatile boolean isActive = false;
+    private volatile float currentDegrees = 360.0f;
+    private volatile long lastFrameTime = 0L;
 
     // Ровно 5 минут в секундах для каждого цикла (дамп или PSTI)
     private static final float DURATION_CYCLE_SEC = 5.0f * 60.0f;
@@ -41,6 +42,7 @@ public class BreatheProgressManager {
     public void reset() {
         isActive = false;
         removeCallbacksSafe();
+        lastFrameTime = 0L;
         currentDegrees = 360.0f;
         applyProgressToView();
     }
@@ -51,7 +53,7 @@ public class BreatheProgressManager {
     public void start() {
         isActive = true;
         currentDegrees = 360.0f;
-        lastFrameTime = System.currentTimeMillis();
+        lastFrameTime = SystemClock.elapsedRealtime();
         applyProgressToView();
         startLoop();
     }
@@ -62,7 +64,7 @@ public class BreatheProgressManager {
     public void restart() {
         isActive = true;
         currentDegrees = 360.0f;
-        lastFrameTime = System.currentTimeMillis();
+        lastFrameTime = SystemClock.elapsedRealtime();
         applyProgressToView();
         startLoop();
     }
@@ -70,6 +72,7 @@ public class BreatheProgressManager {
     public void stop() {
         isActive = false;
         removeCallbacksSafe();
+        lastFrameTime = 0L;
         reset();
     }
 
@@ -97,6 +100,7 @@ public class BreatheProgressManager {
      */
     public void restoreDegrees(float degrees) {
         currentDegrees = Math.max(0.0f, Math.min(360.0f, degrees));
+        lastFrameTime = SystemClock.elapsedRealtime();
         applyProgressToView();
     }
 
@@ -107,7 +111,7 @@ public class BreatheProgressManager {
         float speedDegPerSec = 360.0f / DURATION_CYCLE_SEC;
         float clampedElapsed = Math.max(0.0f, elapsedSec);
         float nextDegrees = 360.0f - (speedDegPerSec * clampedElapsed);
-        lastFrameTime = System.currentTimeMillis();
+        lastFrameTime = SystemClock.elapsedRealtime();
 
         if (nextDegrees <= 0.0f) {
             currentDegrees = 0.0f;
@@ -128,7 +132,7 @@ public class BreatheProgressManager {
             currentDegrees = 360.0f;
         }
         isActive = true;
-        lastFrameTime = System.currentTimeMillis();
+        lastFrameTime = SystemClock.elapsedRealtime();
         applyProgressToView();
         startLoop();
     }
@@ -144,9 +148,15 @@ public class BreatheProgressManager {
             public void run() {
                 if (!isActive) return;
 
-                long now = System.currentTimeMillis();
-                float dt = (now - lastFrameTime) / 1000.0f;
-                lastFrameTime = now;
+                long now = SystemClock.elapsedRealtime();
+                float dt;
+                if (lastFrameTime <= 0L) {
+                    lastFrameTime = now;
+                    dt = 0.0f;
+                } else {
+                    dt = (now - lastFrameTime) / 1000.0f;
+                    lastFrameTime = now;
+                }
 
                 if (dt < 0.0f) {
                     dt = 0.0f;
