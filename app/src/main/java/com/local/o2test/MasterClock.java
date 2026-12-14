@@ -143,7 +143,7 @@ public class MasterClock {
             if (currentBase != target) {
                 if (phase < 0.05f || phase > 0.95f) {
                     long diff = target - currentBase;
-                    long step = Math.signum(diff) * Math.min(Math.abs(diff), 250L);
+                    long step = (long) Math.signum(diff) * Math.min(Math.abs(diff), 250L);
                     long updatedBase = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, currentBase + step));
                     baseDurationMs = updatedBase;
                     animation.setDuration(updatedBase);
