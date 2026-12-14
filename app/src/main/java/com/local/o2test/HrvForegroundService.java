@@ -68,6 +68,9 @@ public class HrvForegroundService extends Service {
     // Флаг активного режима без видео- и аудио-модуляции (управляется из активности через btnTest)
     private volatile boolean withoutModulationMode = false;
 
+    // Флаг «заморозки» фазовой автокоррекции сразу после возобновления контура до прихода свежего расчёта по RR
+    private volatile boolean suppressStalePhaseCorrection = false;
+
     // Источник правды для текущего соотношения фаз дыхательного цикла ("1/1" или "1/2")
     private volatile String currentBreathRatio = "1/1";
 
@@ -370,12 +373,11 @@ public class HrvForegroundService extends Service {
         float resumePhase;
         synchronized (contourLock) {
             resumePhase = normalizePhase01(latestCyclePhase);
+            suppressStalePhaseCorrection = true;
         }
-        startAudioAndClock(this, resumePhase, phase -> {
-            if (isRecording && !isPostiTraceActive && !withoutModulationMode && callback != null) {
-                callback.onPhaseCorrectionCalculated(phase);
-            }
-        });
+        // Передаём null в tickListener: визуальный/аудио контур ведётся внутри startAudioAndClock,
+        // а PhM обновляется только по расчётным циклам, а не на каждом кадре ValueAnimator.
+        startAudioAndClock(this, resumePhase, null);
     }
 
     // Устанавливает признак работы без модуляции и синхронизирует состояние аудио- и тактового контура
@@ -446,6 +448,7 @@ public class HrvForegroundService extends Service {
             lastMicroSliceTotalCycles = contourTotalFullCycles;
             lastMicroSliceTimestampMs = System.currentTimeMillis();
             contourActive = true;
+            suppressStalePhaseCorrection = true;
         }
 
         AudioPacerEngine engine = new AudioPacerEngine(context, currentAudioResId);
@@ -516,14 +519,25 @@ public class HrvForegroundService extends Service {
 
     public void stopAudioAndClock() {
         isHandlingClockTick = false;
-        synchronized (contourLock) {
-            contourActive = false;
-        }
         MasterClock clock = serviceMasterClock;
         serviceMasterClock = null;
+
+        // Перед остановкой сохраняем текущую фазу активного генератора, чтобы при пробуждении
+        // старт шёл с реальной точки остановки, а не с устаревшего буфера
         if (clock != null) {
+            float lastLivePhase = normalizePhase01(clock.getCurrentPhaseValue());
+            synchronized (contourLock) {
+                latestCyclePhase = lastLivePhase;
+                lastMicroContourPhase = lastLivePhase;
+                contourActive = false;
+            }
             clock.stop();
+        } else {
+            synchronized (contourLock) {
+                contourActive = false;
+            }
         }
+
         AudioPacerEngine engine = serviceAudioEngine;
         serviceAudioEngine = null;
         if (engine != null) {
@@ -644,6 +658,7 @@ public class HrvForegroundService extends Service {
         dumpCounter = 1;
         currentBlockNumber = 0;
         withoutModulationMode = false;
+        suppressStalePhaseCorrection = false;
         currentBreathRatio = "1/1";
         synchronized (contourLock) {
             latestCyclePhase = 0.0f;
@@ -674,6 +689,7 @@ public class HrvForegroundService extends Service {
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
         withoutModulationMode = false;
+        suppressStalePhaseCorrection = false;
         currentBreathRatio = "1/1";
         stopAudioAndClock();
 
@@ -720,6 +736,7 @@ public class HrvForegroundService extends Service {
 
     public void startPostiRecording() {
         withoutModulationMode = false;
+        suppressStalePhaseCorrection = false;
         isPostiTraceActive = true;
         postiCompletionTriggered = false;
         resetPhaseCycleBuffers();
@@ -1128,6 +1145,7 @@ public class HrvForegroundService extends Service {
             float shiftedPhase = shiftPhaseToWindowEnd(startPhase, totalMs, periodSnapshot);
             synchronized (contourLock) {
                 latestCyclePhase = shiftedPhase;
+                suppressStalePhaseCorrection = false;
             }
             if (DEBUG && callback != null) {
                 callback.onCyclePhaseDiagnostic(rrCount, totalMs, periodSnapshot, ratioSnapshot, startPhase, shiftedPhase);
@@ -1294,6 +1312,7 @@ public class HrvForegroundService extends Service {
         isRecording = false;
         isPostiTraceActive = false;
         withoutModulationMode = false;
+        suppressStalePhaseCorrection = false;
         stopAudioAndClock();
         releaseWakeLockSafe();
         super.onDestroy();
