@@ -99,6 +99,8 @@ public class HrvForegroundService extends Service {
     private volatile boolean contourActive = false;
     // Флаг защиты обработчика тика MasterClock от повторного входа
     private volatile boolean isHandlingClockTick = false;
+    // Внешний слушатель тиков для обновления визуального пейсера и фазы активности
+    private volatile MasterClock.MasterClockListener activeTickListener = null;
 
     private volatile double currentTrendDelta = 0.0;
     private volatile double currentCycleEma = 0.0;
@@ -366,6 +368,41 @@ public class HrvForegroundService extends Service {
         return currentBreathRatio;
     }
 
+    /**
+     * Возвращает true, только если запись активна, не идёт фаза PSTI, не включён режим без модуляции,
+     * контур отмечен активным и сам serviceMasterClock действительно запущен.
+     */
+    public boolean isClockContourRunning() {
+        if (!isRecording || isPostiTraceActive || withoutModulationMode) {
+            return false;
+        }
+        MasterClock clock = serviceMasterClock;
+        synchronized (contourLock) {
+            return contourActive && clock != null && clock.isRunning();
+        }
+    }
+
+    /**
+     * Обновляет внешний слушатель тиков без остановки уже работающего тактового и аудиоконтура.
+     */
+    public void setTickListener(MasterClock.MasterClockListener tickListener) {
+        this.activeTickListener = tickListener;
+    }
+
+    /**
+     * Проверяет, что при активном тактовом контуре аниматор MasterClock продолжает выдавать тики
+     * после отключения/включения дисплея, и при необходимости возобновляет его.
+     */
+    public void ensureClockAnimatorRunning() {
+        if (!isRecording || isPostiTraceActive || withoutModulationMode) {
+            return;
+        }
+        MasterClock clock = serviceMasterClock;
+        if (clock != null && clock.isRunning()) {
+            clock.resumeIfStalled();
+        }
+    }
+
     private void restartAudioAndClockFromCurrentState() {
         if (!isRecording || isPostiTraceActive) {
             return;
@@ -375,9 +412,7 @@ public class HrvForegroundService extends Service {
             resumePhase = normalizePhase01(latestCyclePhase);
             suppressStalePhaseCorrection = true;
         }
-        // Передаём null в tickListener: визуальный/аудио контур ведётся внутри startAudioAndClock,
-        // а PhM обновляется только по расчётным циклам, а не на каждом кадре ValueAnimator.
-        startAudioAndClock(this, resumePhase, null);
+        startAudioAndClock(this, resumePhase, this.activeTickListener);
     }
 
     // Устанавливает признак работы без модуляции и синхронизирует состояние аудио- и тактового контура
@@ -433,7 +468,9 @@ public class HrvForegroundService extends Service {
     }
 
     public void startAudioAndClock(Context context, float initialPhase, MasterClock.MasterClockListener tickListener) {
+        MasterClock.MasterClockListener listenerToKeep = (tickListener != null) ? tickListener : this.activeTickListener;
         stopAudioAndClock();
+        this.activeTickListener = listenerToKeep;
 
         if (!isRecording || isPostiTraceActive || withoutModulationMode) {
             return;
@@ -475,8 +512,9 @@ public class HrvForegroundService extends Service {
                 if (activeEngine != null && isRecording && !isPostiTraceActive && !withoutModulationMode) {
                     activeEngine.updatePhase(normPhase);
                 }
-                if (tickListener != null) {
-                    tickListener.onTick(normPhase);
+                MasterClock.MasterClockListener currentListener = this.activeTickListener;
+                if (currentListener != null) {
+                    currentListener.onTick(normPhase);
                 }
             } finally {
                 isHandlingClockTick = false;
@@ -518,6 +556,7 @@ public class HrvForegroundService extends Service {
     }
 
     public void stopAudioAndClock() {
+        this.activeTickListener = null;
         isHandlingClockTick = false;
         MasterClock clock = serviceMasterClock;
         serviceMasterClock = null;
