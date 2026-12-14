@@ -66,6 +66,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private static final long DEFAULT_MODULATION_PERIOD_MS = 12000L;
     private static final long RATIO_1_1_PERIOD_MS = 12000L;
     private static final long RATIO_1_2_PERIOD_MS = 18000L;
+    private static final long PROGRESS_CYCLE_MS = 300_000L;
 
     // Параметры UDP-трансляции состояния и метрик для клиента
     private static final int UDP_BROADCAST_PORT = 45678;
@@ -206,6 +207,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 syncWithoutModulationButtonVisual(withoutModActive);
                 if (withoutModActive && ui != null && ui.pacerView != null) {
                     ui.pacerView.stopMonitoring();
+                } else if (isRecording && !hrvService.isPostiTraceActive() && isCalibrationCompleted && ui != null && ui.pacerView != null) {
+                    ui.pacerView.setBreathRatio(currentBreathRatio);
                 }
                 if (modulationManager != null) {
                     modulationManager.applyModulation(hrvService, isBound);
@@ -223,6 +226,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.pacerView.setPointerValue(activePeriodMs / 1000.0f);
             }
 
+            syncChartWithCurrentSession();
             syncCycleMetricsFromService();
             refreshTwoLineMetricsUi();
             updateRightPanelStatus();
@@ -233,6 +237,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.btnHeart.setAlpha(isProfileAuthorized && isTrainingSelected ? 1.0f : 0.5f);
             }
             if (isSessionUdpActive) {
+                updateUdpBroadcastLoopState();
                 sendUdpTelemetryPacketNow();
             }
         }
@@ -335,6 +340,52 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         } catch (RejectedExecutionException ignored) {
             // Исполнитель уже остановлен или завершает работу — не допускаем падения Activity
         }
+    }
+
+    /**
+     * Синхронизация графика с актуальными точками сессии при возврате на экран / подключении сервиса.
+     */
+    private void syncChartWithCurrentSession() {
+        if (ui == null || ui.chartView == null) return;
+        List<DataPoint> sourcePoints;
+        if (isBound && hrvService != null) {
+            List<DataPoint> servicePoints = hrvService.getSessionDataPoints();
+            if (servicePoints != null && !servicePoints.isEmpty()) {
+                sourcePoints = servicePoints;
+            } else {
+                synchronized (sessionData) {
+                    sourcePoints = new ArrayList<>(sessionData);
+                }
+            }
+        } else {
+            synchronized (sessionData) {
+                sourcePoints = new ArrayList<>(sessionData);
+            }
+        }
+        if (sourcePoints == null || sourcePoints.isEmpty()) return;
+
+        ui.chartView.clearData();
+        for (DataPoint dp : sourcePoints) {
+            if (dp != null) {
+                ui.chartView.addDataPoint(dp);
+            }
+        }
+    }
+
+    /**
+     * Синхронизация прогресс-бара с текущим моментом активного 5-минутного цикла.
+     */
+    private void syncProgressManagerWithSessionTime() {
+        if (!isRecording || progressManager == null || ui == null) return;
+        boolean postiActive = isBound && hrvService != null && hrvService.isPostiTraceActive();
+        long cycleAnchorMs = (postiActive && postiStartTime > 0L) ? postiStartTime : sessionStartTime;
+        if (cycleAnchorMs <= 0L) return;
+
+        long elapsedMs = Math.max(0L, System.currentTimeMillis() - cycleAnchorMs);
+        float elapsedInCycleSec = (elapsedMs % PROGRESS_CYCLE_MS) / 1000.0f;
+        progressManager.attachView(ui.pacerView);
+        progressManager.syncWithElapsedSec(elapsedInCycleSec);
+        progressManager.resume();
     }
 
     private void syncWithoutModulationButtonVisual(boolean active) {
@@ -720,7 +771,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 bindService(new Intent(this, HrvForegroundService.class), serviceConnection, Context.BIND_AUTO_CREATE);
             } catch (Exception ignored) {
             }
+        } else if (isRecording && isBound && hrvService != null) {
+            hrvService.setCallback(createServiceCallback());
         }
+        syncChartWithCurrentSession();
+        syncProgressManagerWithSessionTime();
         if (isSessionUdpActive) {
             updateUdpBroadcastLoopState();
             sendUdpTelemetryPacketNow();
@@ -1193,14 +1248,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updatePhimIndexDisplay(cachedPhim);
 
         // 4. Восстановление графика из накопленного массива sessionData
-        if (ui.chartView != null) {
-            ui.chartView.clearData();
-            synchronized (sessionData) {
-                for (DataPoint dp : sessionData) {
-                    ui.chartView.addDataPoint(dp);
-                }
-            }
-        }
+        syncChartWithCurrentSession();
 
         // 5. Обновление заголовков и панели статуса
         int polarBatt = polarManager != null ? polarManager.getBatteryLevel() : currentPolarBattery;
@@ -1210,7 +1258,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (ui.pacerView != null) {
             ui.pacerView.setBreathRatio(currentBreathRatio);
-            long activePeriodMs = (isBound && hrvService != null && hrvService.getModulationPeriodMs() > 0L)
+            long activePeriodMs = (hrvService != null && hrvService.getModulationPeriodMs() > 0L)
                     ? hrvService.getModulationPeriodMs()
                     : (modulationManager != null && modulationManager.getModulationPeriodMs() > 0L
                             ? modulationManager.getModulationPeriodMs()
@@ -2159,8 +2207,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private void updateUdpBroadcastLoopState() {
         udpBroadcastHandler.removeCallbacks(udpBroadcastRunnable);
-        if (isSessionUdpActive) {
-            udpBroadcastHandler.post(udpBroadcastRunnable);
+        if (isSessionUdpActive && !udpSendExecutor.isShutdown() && !udpSendExecutor.isTerminated()) {
+            udpBroadcastHandler.postDelayed(udpBroadcastRunnable, UDP_BROADCAST_INTERVAL_MS);
         }
     }
 
@@ -2381,7 +2429,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         currentBroadcastPhase = 0f;
 
         // Отправляем финальный пакет до остановки udpSendExecutor, чтобы избежать RejectedExecutionException
-        sendUdpTelemetryPacketNow();
+        if (!udpSendExecutor.isShutdown() && !udpSendExecutor.isTerminated()) {
+            sendUdpTelemetryPacketNow();
+        }
 
         if (ui != null && ui.pacerView != null) {
             ui.pacerView.stopMonitoring();
