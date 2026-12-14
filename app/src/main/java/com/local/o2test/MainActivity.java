@@ -197,6 +197,19 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         return s;
     }
 
+    private MasterClock.MasterClockListener createPacerTickListener() {
+        return phase -> {
+            currentBroadcastPhase = wrapPhase01(phase);
+            if (isRecording && isBound && hrvService != null
+                    && !hrvService.isPostiTraceActive()
+                    && !hrvService.isWithoutModulationMode()
+                    && isCalibrationCompleted
+                    && ui != null && ui.pacerView != null) {
+                ui.pacerView.updatePhaseExternal(phase);
+            }
+        };
+    }
+
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
@@ -223,6 +236,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 }
                 if (modulationManager != null) {
                     modulationManager.applyModulation(hrvService, isBound);
+                }
+                if (!withoutModActive && isRecording && !hrvService.isPostiTraceActive() && isCalibrationCompleted) {
+                    hrvService.setTickListener(createPacerTickListener());
+                    if (!hrvService.isClockContourRunning()) {
+                        startClockAndPacerAfterCalibration(wrapPhase01(currentBroadcastPhase));
+                    } else {
+                        hrvService.ensureClockAnimatorRunning();
+                    }
                 }
             }
 
@@ -790,9 +811,17 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (isRecording && isCalibrationCompleted && isBound && hrvService != null) {
             boolean isPostiActive = hrvService.isPostiTraceActive();
             boolean isWithoutModActive = hrvService.isWithoutModulationMode();
-            if (!isPostiActive && !isWithoutModActive && ui != null && ui.pacerView != null) {
-                ui.pacerView.setBreathRatio(currentBreathRatio);
-                ui.pacerView.updatePhaseExternal(wrapPhase01(currentBroadcastPhase));
+            if (!isPostiActive && !isWithoutModActive) {
+                hrvService.setTickListener(createPacerTickListener());
+                if (!hrvService.isClockContourRunning()) {
+                    startClockAndPacerAfterCalibration(wrapPhase01(currentBroadcastPhase));
+                } else {
+                    hrvService.ensureClockAnimatorRunning();
+                    if (ui != null && ui.pacerView != null) {
+                        ui.pacerView.setBreathRatio(currentBreathRatio);
+                        ui.pacerView.updatePhaseExternal(wrapPhase01(currentBroadcastPhase));
+                    }
+                }
             }
         }
         if (isSessionUdpActive) {
@@ -1788,14 +1817,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (!isRecording || !isBound || hrvService == null) return;
 
         currentBroadcastPhase = wrapPhase01(initialPhase);
-        hrvService.startAudioAndClock(MainActivity.this, initialPhase, phase -> {
-            currentBroadcastPhase = wrapPhase01(phase);
-            if (isRecording && !hrvService.isPostiTraceActive() && isCalibrationCompleted) {
-                if (ui.pacerView != null) {
-                    ui.pacerView.updatePhaseExternal(phase);
-                }
-            }
-        });
+        hrvService.startAudioAndClock(MainActivity.this, initialPhase, createPacerTickListener());
         if (isSessionUdpActive) {
             sendUdpTelemetryPacketNow();
         }
@@ -1935,6 +1957,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private void stopAudioAndClockInService() {
         if (isBound && hrvService != null) {
+            hrvService.setTickListener(null);
             hrvService.stopAudioAndClock();
         }
     }
