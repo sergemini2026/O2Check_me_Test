@@ -94,6 +94,8 @@ public class HrvForegroundService extends Service {
     private int lastMicroSliceTotalCycles = 0;
     // Признак активного/запущенного фазового контура
     private volatile boolean contourActive = false;
+    // Флаг защиты обработчика тика MasterClock от повторного входа
+    private volatile boolean isHandlingClockTick = false;
 
     private volatile double currentTrendDelta = 0.0;
     private volatile double currentCycleEma = 0.0;
@@ -459,14 +461,22 @@ public class HrvForegroundService extends Service {
         });
 
         MasterClock clock = new MasterClock(phase -> {
-            float normPhase = normalizePhase01(phase);
-            updateContourPhaseTracking(normPhase);
-            AudioPacerEngine activeEngine = serviceAudioEngine;
-            if (activeEngine != null && isRecording && !isPostiTraceActive && !withoutModulationMode) {
-                activeEngine.updatePhase(normPhase);
+            if (isHandlingClockTick) {
+                return;
             }
-            if (tickListener != null) {
-                tickListener.onTick(normPhase);
+            isHandlingClockTick = true;
+            try {
+                float normPhase = normalizePhase01(phase);
+                updateContourPhaseTracking(normPhase);
+                AudioPacerEngine activeEngine = serviceAudioEngine;
+                if (activeEngine != null && isRecording && !isPostiTraceActive && !withoutModulationMode) {
+                    activeEngine.updatePhase(normPhase);
+                }
+                if (tickListener != null) {
+                    tickListener.onTick(normPhase);
+                }
+            } finally {
+                isHandlingClockTick = false;
             }
         });
         serviceMasterClock = clock;
@@ -487,8 +497,17 @@ public class HrvForegroundService extends Service {
         if (normalized < 0f) {
             normalized += 1.0f;
         }
+        float currentPhaseNow;
         synchronized (contourLock) {
+            currentPhaseNow = normalizePhase01(latestCyclePhase);
             latestCyclePhase = normalized;
+        }
+        float diff = Math.abs(normalized - currentPhaseNow);
+        if (diff > 0.5f) {
+            diff = 1.0f - diff;
+        }
+        if (diff < 0.01f && serviceMasterClock != null && serviceMasterClock.isRunning()) {
+            return;
         }
         if (serviceMasterClock != null) {
             serviceMasterClock.adjustPhase(normalized);
@@ -496,6 +515,7 @@ public class HrvForegroundService extends Service {
     }
 
     public void stopAudioAndClock() {
+        isHandlingClockTick = false;
         synchronized (contourLock) {
             contourActive = false;
         }
