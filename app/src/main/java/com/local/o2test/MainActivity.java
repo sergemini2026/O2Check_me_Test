@@ -31,7 +31,6 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -176,8 +175,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private void syncUdpStateWithService(boolean sendImmediate) {
         if (isBound && hrvService != null) {
+            int activeBlock = Math.min(Math.max(1, trainingTargetX), Math.max(1, currentBlockNumber));
             hrvService.updateUdpSessionContext(
                     currentWorkoutMode,
+                    activeBlock,
                     trainingTargetX,
                     lastPhimNumeric,
                     lastLfHfNumeric,
