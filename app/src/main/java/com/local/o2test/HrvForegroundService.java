@@ -148,7 +148,7 @@ public class HrvForegroundService extends Service {
     private int trainingTargetX = 1;
     private volatile int sliceCounter = 0;
     private volatile int dumpCounter = 1;
-    private volatile int currentBlockNumber = 0;
+    private volatile int currentBlockNumber = 1;
 
     private volatile boolean isRecording = false;
     private ServiceCallback callback;
@@ -380,6 +380,10 @@ public class HrvForegroundService extends Service {
 
     public int getCurrentDumpIndex() {
         return dumpCounter;
+    }
+
+    public int getCurrentBlockNumber() {
+        return Math.max(1, currentBlockNumber);
     }
 
     public int getCurrentMacroRrCount() {
@@ -1218,7 +1222,7 @@ public class HrvForegroundService extends Service {
 
         sliceCounter = 0;
         dumpCounter = 1;
-        currentBlockNumber = 0;
+        currentBlockNumber = 1;
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
         currentBreathRatio = "1/1";
@@ -1545,12 +1549,12 @@ public class HrvForegroundService extends Service {
             if (metrics != null && metrics.isValid) {
                 boolean wasPstiPhase = isPstiPhaseActive();
 
-                if (!wasPstiPhase) {
-                    currentBlockNumber++;
-                }
+                // Номер завершённого тренировочного блока в диапазоне 1..trainingTargetX; для фазы PSTI фиксируем 1
+                int completedBlockNumber = wasPstiPhase
+                        ? 1
+                        : Math.min(trainingTargetX, Math.max(1, currentBlockNumber));
 
-                int completedBlockNumber = currentBlockNumber;
-                boolean isTrainingCycleComplete = (!wasPstiPhase && currentBlockNumber >= trainingTargetX);
+                boolean isTrainingCycleComplete = (!wasPstiPhase && completedBlockNumber >= trainingTargetX);
                 boolean snapshotWithoutModulation = withoutModulationMode;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(wasPstiPhase);
 
@@ -1628,19 +1632,19 @@ public class HrvForegroundService extends Service {
                 // Автономное переключение фаз и номера текущего собираемого блока внутри сервиса ДО вызова колбэка
                 if (wasPstiPhase) {
                     stopPostiRecording();
-                    // При возврате из PSTI к тренировочному циклу следующий собираемый блок — №1
+                    // После завершения PSTI следующий собираемый тренировочный блок — №1
                     currentBlockNumber = 1;
                     if (DEBUG) {
                         Log.d(TAG, String.format(Locale.US, "[PSTI] Завершён макро-дамп теста PSTI (Dump #%d) | Финальный LF/HF дампа: %.4f",
                                 dumpCounter, metrics.lfHfRatio));
                     }
                 } else if (isTrainingCycleComplete) {
-                    // Переходим в фазу теста PSTI
+                    // Тренировочный цикл завершён: переходим в фазу PSTI, счётчик блоков сбрасываем в 1
                     currentBlockNumber = 1;
                     startPostiRecording();
                 } else {
-                    // Следующий собираемый блок в текущем тренировочном цикле (1..trainingTargetX)
-                    currentBlockNumber = Math.min(trainingTargetX, Math.max(1, completedBlockNumber + 1));
+                    // Промежуточный тренировочный блок закрыт: переводим счётчик на следующий собираемый блок
+                    currentBlockNumber = Math.min(trainingTargetX, completedBlockNumber + 1);
                 }
 
                 if (DEBUG) {
