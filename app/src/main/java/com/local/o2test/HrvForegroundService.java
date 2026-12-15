@@ -494,6 +494,33 @@ public class HrvForegroundService extends Service {
         }
     }
 
+    /**
+     * Перегрузка обновления контекста UDP с явным номером текущего собираемого блока (1..blockTotal).
+     */
+    public void updateUdpSessionContext(
+            String workoutMode,
+            int currentBlockNum,
+            int blockTotal,
+            double phimVal,
+            double lfHfVal,
+            double tpVal,
+            double iaVal,
+            double pstiScore,
+            String rmssdStr
+    ) {
+        this.currentBlockNumber = Math.max(1, currentBlockNum);
+        updateUdpSessionContext(
+                workoutMode,
+                blockTotal,
+                phimVal,
+                lfHfVal,
+                tpVal,
+                iaVal,
+                pstiScore,
+                rmssdStr
+        );
+    }
+
     public void sendUdpTelemetryPacketNow() {
         final boolean broadcastActive = udpBroadcastEnabled.get();
         final boolean soloMode = !broadcastActive;
@@ -1598,16 +1625,22 @@ public class HrvForegroundService extends Service {
                     nextIsPstiPhase = false;
                 }
 
-                // Автономное переключение фаз внутри сервиса ДО вызова колбэка
+                // Автономное переключение фаз и номера текущего собираемого блока внутри сервиса ДО вызова колбэка
                 if (wasPstiPhase) {
                     stopPostiRecording();
+                    // При возврате из PSTI к тренировочному циклу следующий собираемый блок — №1
+                    currentBlockNumber = 1;
                     if (DEBUG) {
                         Log.d(TAG, String.format(Locale.US, "[PSTI] Завершён макро-дамп теста PSTI (Dump #%d) | Финальный LF/HF дампа: %.4f",
                                 dumpCounter, metrics.lfHfRatio));
                     }
                 } else if (isTrainingCycleComplete) {
-                    currentBlockNumber = 0;
+                    // Переходим в фазу теста PSTI
+                    currentBlockNumber = 1;
                     startPostiRecording();
+                } else {
+                    // Следующий собираемый блок в текущем тренировочном цикле (1..trainingTargetX)
+                    currentBlockNumber = Math.min(trainingTargetX, Math.max(1, completedBlockNumber + 1));
                 }
 
                 if (DEBUG) {
