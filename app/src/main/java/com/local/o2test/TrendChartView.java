@@ -23,12 +23,11 @@ public class TrendChartView extends View {
     private final Paint paintPI = new Paint();
     private final Paint paintCursor = new Paint();
     private final Paint paintTooltipBg = new Paint();
-    private final Paint paintGasText = new Paint();
 
     private Float touchX = null;
 
-    // Значения газовых датчиков для отображения на холсте
-    private String gasMetricsText = "PO2Mix [0.0]   PO2Hipo [0.0]   PO2Hiper [0.0]";
+    // Хранимое состояние газовых метрик (основной вывод перенесён в верхнюю строку UI)
+    private String gasMetricsText = "PO2Mix [0.0]  |  PO2Hipo [0.0]  |  PO2Hiper [0.0]";
 
     public TrendChartView(Context context) {
         super(context);
@@ -72,11 +71,6 @@ public class TrendChartView extends View {
 
         paintTooltipBg.setColor(Color.parseColor("#CC1E1E1E"));
         paintTooltipBg.setStyle(Paint.Style.FILL);
-
-        paintGasText.setColor(Color.CYAN);
-        paintGasText.setTextSize(24f);
-        paintGasText.setAntiAlias(true);
-        paintGasText.setFakeBoldText(true);
     }
 
     public void addDataPoint(DataPoint dp) {
@@ -91,7 +85,7 @@ public class TrendChartView extends View {
     }
 
     public void updateGasMetrics(float mix, float hipo, float hiper) {
-        gasMetricsText = String.format(Locale.US, "PO2Mix [%.1f]   PO2Hipo [%.1f]   PO2Hiper [%.1f]", mix, hipo, hiper);
+        gasMetricsText = String.format(Locale.US, "PO2Mix [%.1f]  |  PO2Hipo [%.1f]  |  PO2Hiper [%.1f]", mix, hipo, hiper);
         invalidate();
     }
 
@@ -144,7 +138,7 @@ public class TrendChartView extends View {
             canvas.drawText(val + "%", leftPad + 5f, y + 5f, paintSubText);
         }
 
-        // 2. Расчет ДИНАМИЧЕСКОГО масштаба оси Y для ЧСС только для ВИДИМЫХ точек[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)
+        // 2. Расчет ДИНАМИЧЕСКОГО масштаба оси Y для ЧСС только для ВИДИМЫХ точек
         float minHR = Float.MAX_VALUE;
         float maxHR = Float.MIN_VALUE;
 
@@ -174,7 +168,7 @@ public class TrendChartView extends View {
         for (int i = 0; i <= 4; i++) {
             float ratio = 1.0f - (i / 4.0f);
             float y = (topPad + 2 * zoneH) - ratio * zoneH;
-            
+
             float val;
             if (maxVal <= 0.001f || logDenominator <= 0.0001f) {
                 val = minHR + (1.0f - ratio) * maxVal;
@@ -196,7 +190,7 @@ public class TrendChartView extends View {
         }
 
         // 4. Временная шкала со скользящим окном
-        float timeStepSec = 60f; 
+        float timeStepSec = 60f;
         float firstGrid = (float) Math.ceil(startSec / timeStepSec) * timeStepSec;
 
         for (float t = firstGrid; t <= endSec; t += timeStepSec) {
@@ -212,12 +206,6 @@ public class TrendChartView extends View {
         paintText.setColor(Color.CYAN); canvas.drawText("O2", 15f, topPad + zoneH * 0.55f, paintText);
         paintText.setColor(Color.GREEN); canvas.drawText("Pulse", 15f, topPad + zoneH * 1.55f, paintText);
         paintText.setColor(Color.YELLOW); canvas.drawText("PI", 15f, topPad + zoneH * 2.55f, paintText);
-
-        // --- ВЫВОД ПОКАЗАТЕЛЕЙ ГАЗОВЫХ ДАТЧИКОВ ПО ВЕРХУ КАНВАСА (ПО ЦЕНТРУ) ---
-        float gasTextWidth = paintGasText.measureText(gasMetricsText);
-        float gasTextX = (w - gasTextWidth) / 2f;
-        float gasTextY = topPad + 26f;
-        canvas.drawText(gasMetricsText, gasTextX, gasTextY, paintGasText);
 
         if (points.isEmpty()) return;
 
@@ -243,7 +231,7 @@ public class TrendChartView extends View {
             if (dp.elapsedSec < startSec) continue;
 
             float x = leftPad + ((dp.elapsedSec - startSec) / timeRange) * plotW;
-            
+
             float normSpO2 = (Math.max(80f, Math.min(100f, (float) dp.spo2)) - 80f) / 20f;
             float ySpO2 = (topPad + zoneH) - (normSpO2 * zoneH);
 
@@ -286,7 +274,7 @@ public class TrendChartView extends View {
         canvas.drawPath(pathSpO2, paintSpO2);
         canvas.drawPath(pathHR, paintHR);
         canvas.drawPath(pathPI, paintPI);
-        
+
         canvas.restore();
 
         if (touchX != null && touchX >= leftPad && touchX <= w - rightPad) {
@@ -307,10 +295,11 @@ public class TrendChartView extends View {
 
             if (closest != null) {
                 String info = String.format(Locale.US, "[%dm%ds] O2:%d%% | HR:%d | PI:%.1f%%",
-                        (int)closest.elapsedSec / 60, (int)closest.elapsedSec % 60,
+                        (int) closest.elapsedSec / 60, (int) closest.elapsedSec % 60,
                         closest.spo2, closest.hr, closest.pi);
 
-                float boxW = 390f; float boxH = 36f;
+                float boxW = 390f;
+                float boxH = 36f;
                 float boxX = Math.min(Math.max(touchX - boxW / 2f, leftPad), w - rightPad - boxW);
                 float boxY = topPad + 2f;
 
