@@ -31,6 +31,7 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -175,9 +176,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private void syncUdpStateWithService(boolean sendImmediate) {
         if (isBound && hrvService != null) {
-            int activeBlock = (isBound && hrvService != null)
-                    ? Math.min(Math.max(1, trainingTargetX), Math.max(1, hrvService.getCurrentBlockNumber()))
-                    : Math.min(Math.max(1, trainingTargetX), Math.max(1, currentBlockNumber));
+            int activeBlock = Math.min(Math.max(1, trainingTargetX), Math.max(1, currentBlockNumber));
             hrvService.updateUdpSessionContext(
                     currentWorkoutMode,
                     activeBlock,
@@ -1051,11 +1050,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         currentBlockNumber = 1;
                         startPostiTraceWindow();
                     } else {
-                        // Сервис уже сдвинул свой счётчик следующего собираемого блока; берём актуальное значение без двойного шага
-                        int nextBlockFromService = (isBound && hrvService != null)
-                                ? hrvService.getCurrentBlockNumber()
-                                : (rawContextBlock + 1);
-                        currentBlockNumber = Math.min(totalBlocks, Math.max(1, nextBlockFromService));
+                        // После закрытия очередного тренировочного блока переводим счетчик на следующий блок (1..totalBlocks)
+                        currentBlockNumber = Math.min(totalBlocks, Math.max(1, rawContextBlock + 1));
                         onLog("[Мониторинг] Продолжение сеанса дыхания...");
                     }
                     runOnUiThread(() -> {
