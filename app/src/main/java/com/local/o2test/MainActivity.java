@@ -207,6 +207,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             }
 
             if (hrvService != null) {
+                hrvService.setCalibrationCompleted(isRecording && isCalibrationCompleted);
                 if (isRecording) {
                     hrvService.setCallback(createServiceCallback());
                 }
@@ -772,6 +773,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             } catch (Exception ignored) {
             }
         } else if (isRecording && isBound && hrvService != null) {
+            hrvService.setCalibrationCompleted(isRecording && isCalibrationCompleted);
             hrvService.setCallback(createServiceCallback());
         }
         syncChartWithCurrentSession();
@@ -1707,6 +1709,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updateSaveButtonState();
         updatePresetButtonsState();
         isCalibrationCompleted = false;
+        if (isBound && hrvService != null) {
+            hrvService.setCalibrationCompleted(false);
+        }
         sessionDumpCount = 0;
         currentBlockNumber = 1;
         completedCyclesInCurrentDump = 0;
@@ -1724,6 +1729,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         if (isBound && hrvService != null) {
             hrvService.stopPostiRecording();
             hrvService.setWithoutModulationMode(false);
+            hrvService.setCalibrationCompleted(false);
             hrvService.setPresetPattern(trainingTargetX);
             hrvService.setBreathRatio("1/1");
 
@@ -1838,6 +1844,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         updateSaveButtonState();
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
+        if (isBound && hrvService != null) {
+            hrvService.setCalibrationCompleted(false);
+        }
         isSessionUdpActive = false;
         currentBroadcastPhase = 0f;
         lastPhimNumeric = Double.NaN;
@@ -1865,6 +1874,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         if (isBound && hrvService != null) {
             hrvService.setWithoutModulationMode(false);
+            hrvService.setCalibrationCompleted(false);
             hrvService.setBreathRatio("1/1");
             hrvService.stopSessionRecording();
             hrvService.stopPostiRecording();
@@ -2032,6 +2042,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                                 });
                             } else {
                                 isCalibrationCompleted = true;
+                                if (isBound && hrvService != null) {
+                                    hrvService.setCalibrationCompleted(true);
+                                }
                                 completedCyclesInCurrentDump = 0;
 
                                 baselineLfHf = calculateBaselineLfHf(phaseBuffer);
