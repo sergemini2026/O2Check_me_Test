@@ -1,5 +1,7 @@
 package com.local.o2test;
 
+import java.util.Locale;
+
 public class O2Parser {
 
     public static class ParseResult {
@@ -47,8 +49,27 @@ public class O2Parser {
         if (bytes == null) return "";
         StringBuilder sb = new StringBuilder();
         for (byte b : bytes) {
-            sb.append(String.format("%02X ", b));
+            sb.append(String.format(Locale.US, "%02X ", b));
         }
         return sb.toString().trim();
+    }
+
+    public static String formatFrameDiagnostics(byte[] data) {
+        if (data == null || data.length == 0) {
+            return "frame=null/empty";
+        }
+        int len = data.length;
+        int header = data[0] & 0xFF;
+        int b7 = len > 7 ? (data[7] & 0xFF) : -1;
+        int b8 = len > 8 ? (data[8] & 0xFF) : -1;
+        int b10 = len > 10 ? (data[10] & 0xFF) : -1;
+        int b14 = len > 14 ? (data[14] & 0xFF) : -1;
+        int b16 = len > 16 ? (data[16] & 0xFF) : -1;
+
+        return String.format(
+                Locale.US,
+                "len=%d hdr=0x%02X [7]=%d [8]=%d [10]=%d [14]=%d [16]=%d hex=[%s]",
+                len, header, b7, b8, b10, b14, b16, bytesToHex(data)
+        );
     }
 }
