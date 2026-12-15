@@ -126,10 +126,27 @@ public class MasterClock {
         long clamped = Math.max(MIN_DURATION_MS, Math.min(MAX_DURATION_MS, durationMs));
         long nowMs = SystemClock.elapsedRealtime();
         float syncedPhase = computeAndSyncPhaseLocked(nowMs);
-        updateAnchorLocked(syncedPhase, nowMs);
         this.targetDurationMs = clamped;
-        if (!isRunning) {
-            this.baseDurationMs = clamped;
+
+        // Сбрасываем активную коррекцию длительности, чтобы новый период цикла (например 18000 мс при 1/2)
+        // не накладывался на старый тайминг и не зависал в переходном шаге.
+        this.phaseCorrectionDurationMs = 0L;
+        this.baseDurationMs = clamped;
+        updateAnchorLocked(syncedPhase, nowMs);
+
+        if (isRunning) {
+            Runnable restartAnimatorTask = () -> {
+                if (!isRunning) return;
+                long restartNowMs = SystemClock.elapsedRealtime();
+                // Пересчитываем фазу к моменту выполнения задачи в UI-потоке, чтобы не потерять доли цикла
+                float livePhase = computeAndSyncPhaseLocked(restartNowMs);
+                createAndStartAnimator(livePhase, this.baseDurationMs);
+            };
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                restartAnimatorTask.run();
+            } else {
+                mainHandler.post(restartAnimatorTask);
+            }
         }
     }
 
@@ -248,7 +265,6 @@ public class MasterClock {
                 updateAnchorLocked(phase, tickNowMs);
 
                 long currentBase = baseDurationMs;
-                long target = targetDurationMs;
                 long correctionDur = phaseCorrectionDurationMs;
                 boolean atCycleBoundary = (phase < 0.05f || phase > 0.95f);
 
@@ -256,20 +272,16 @@ public class MasterClock {
                     if (animation.getDuration() != correctionDur) {
                         animation.setDuration(correctionDur);
                     }
-                    // На границе цикла завершаем фазовую коррекцию и плавно подтягиваем baseDurationMs к targetDurationMs
+                    // На границе цикла возвращаем базовую длительность активного периода без ступенчатого сдвига
                     if (atCycleBoundary) {
                         phaseCorrectionDurationMs = 0L;
-                        long updatedBase = stepDurationSmoothly(currentBase, target);
-                        baseDurationMs = updatedBase;
-                        animation.setDuration(updatedBase);
+                        if (animation.getDuration() != currentBase) {
+                            animation.setDuration(currentBase);
+                        }
                     }
-                } else if (currentBase != target) {
-                    // Плавное приближение baseDurationMs к targetDurationMs на границах циклов
-                    if (atCycleBoundary) {
-                        long updatedBase = stepDurationSmoothly(currentBase, target);
-                        baseDurationMs = updatedBase;
-                        animation.setDuration(updatedBase);
-                    }
+                } else if (animation.getDuration() != currentBase) {
+                    // Гарантируем соответствие длительности аниматора актуальному baseDurationMs
+                    animation.setDuration(currentBase);
                 }
 
                 MasterClockListener activeListener = listener;
