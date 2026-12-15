@@ -31,7 +31,6 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
@@ -142,7 +141,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private int currentPolarBattery = 0;
     private int prevRrMs = 0;
     private int consecutiveArtifactsCount = 0;
-    private int o2DiagPacketCounter = 0;
 
     private long activeProfileId = -1L;
     private boolean isProfileAuthorized = false;
@@ -177,7 +175,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private void syncUdpStateWithService(boolean sendImmediate) {
         if (isBound && hrvService != null) {
-            int activeBlock = Math.min(Math.max(1, trainingTargetX), Math.max(1, currentBlockNumber));
+            int activeBlock = (isBound && hrvService != null)
+                    ? Math.min(Math.max(1, trainingTargetX), Math.max(1, hrvService.getCurrentBlockNumber()))
+                    : Math.min(Math.max(1, trainingTargetX), Math.max(1, currentBlockNumber));
             hrvService.updateUdpSessionContext(
                     currentWorkoutMode,
                     activeBlock,
@@ -1051,8 +1051,11 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         currentBlockNumber = 1;
                         startPostiTraceWindow();
                     } else {
-                        // После закрытия очередного тренировочного блока переводим счетчик на следующий блок (1..totalBlocks)
-                        currentBlockNumber = Math.min(totalBlocks, Math.max(1, rawContextBlock + 1));
+                        // Сервис уже сдвинул свой счётчик следующего собираемого блока; берём актуальное значение без двойного шага
+                        int nextBlockFromService = (isBound && hrvService != null)
+                                ? hrvService.getCurrentBlockNumber()
+                                : (rawContextBlock + 1);
+                        currentBlockNumber = Math.min(totalBlocks, Math.max(1, nextBlockFromService));
                         onLog("[Мониторинг] Продолжение сеанса дыхания...");
                     }
                     runOnUiThread(() -> {
@@ -1950,37 +1953,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     public void onDataReceived(byte[] data) {
         O2Parser.ParseResult res = O2Parser.parse(data);
         long now = System.currentTimeMillis();
-
-        // Диагностика первых пакетов и каждого 20-го пакета для проверки байтов PI и isFingerOn
-        o2DiagPacketCounter++;
-        if (DEBUG && (o2DiagPacketCounter <= 5 || o2DiagPacketCounter % 20 == 0)) {
-            onLog(String.format(
-                    Locale.US,
-                    "[O2_DIAG #%d] finger=%s spo2=%d hr=%d rawPI=%.1f batt=%d | %s",
-                    o2DiagPacketCounter,
-                    res.isFingerOn,
-                    res.spo2,
-                    res.hr,
-                    res.pi,
-                    res.battery,
-                    O2Parser.formatFrameDiagnostics(data)
-            ));
-        }
-
-        // Если палец не зафиксирован (isFingerOn == false), сбрасываем окно сглаживания PI,
-        // чтобы старые значения/нули не тянулись при новом наложении датчика
-        float effectivePi;
-        if (!res.isFingerOn) {
-            piWindow.clear();
-            effectivePi = 0.0f;
-        } else {
-            // Для проверки убираем усреднение по нулям: берем актуальное значение res.pi напрямую
-            // (при необходимости сглаживания можно вернуть getSmoothedPi(res.pi))
-            effectivePi = res.pi;
-        }
+        float smoothedPi = getSmoothedPi(res.pi);
 
         currentSpo2 = res.spo2;
-        currentPi = effectivePi;
+        currentPi = smoothedPi;
         currentBattery = res.battery;
 
         boolean isPolarActive = polarManager != null && polarManager.isConnected();
