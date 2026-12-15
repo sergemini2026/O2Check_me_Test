@@ -13,6 +13,7 @@ import android.net.Uri;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -46,6 +47,7 @@ public class UiBuilder {
 
     private static final int PACER_RIM_ORANGE_COLOR = 0xFFFF6D00;
     private static final int PRESET_BUTTON_TEXT_COLOR = 0xFF0F172A;
+    private static final int TOP_METRICS_TEXT_SIZE_SP = 13;
 
     public interface ProfileCallback {
         void onProfileSelected(ProfileEntity profile);
@@ -156,7 +158,7 @@ public class UiBuilder {
         v.mainLayout.setPadding(20, 20, 20, 20);
 
         v.tvLiveMetrics = new TextView(context);
-        v.tvLiveMetrics.setTextSize(18);
+        v.tvLiveMetrics.setTextSize(TOP_METRICS_TEXT_SIZE_SP);
         v.tvLiveMetrics.setGravity(Gravity.CENTER);
         v.mainLayout.addView(v.tvLiveMetrics);
 
@@ -705,35 +707,42 @@ public class UiBuilder {
         return new BitmapDrawable(context.getResources(), bitmap);
     }
 
+    private static void appendColoredSegment(SpannableStringBuilder builder, String text, int color) {
+        int start = builder.length();
+        builder.append(text);
+        int end = builder.length();
+        builder.setSpan(new ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        builder.setSpan(new AbsoluteSizeSpan(TOP_METRICS_TEXT_SIZE_SP, true), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
     public static void updateStatusHeader(TextView tvLiveMetrics, int spo2, int hr, float pi, int battery) {
-        updateStatusHeader(tvLiveMetrics, spo2, hr, pi, battery, 0);
+        updateStatusHeader(tvLiveMetrics, spo2, hr, pi, battery, 0, 0.0f, 0.0f, 0.0f);
     }
 
     public static void updateStatusHeader(TextView tvLiveMetrics, int spo2, int hr, float pi, int batteryO2, int batteryH10) {
+        updateStatusHeader(tvLiveMetrics, spo2, hr, pi, batteryO2, batteryH10, 0.0f, 0.0f, 0.0f);
+    }
+
+    public static void updateStatusHeader(TextView tvLiveMetrics, int spo2, int hr, float pi,
+                                            int batteryO2, int batteryH10,
+                                            float po2Mix, float po2Hipo, float po2Hiper) {
         if (tvLiveMetrics == null) return;
 
-        String partO2 = String.format(Locale.US, "SpO2: %d%%", spo2);
+        tvLiveMetrics.setTextSize(TypedValue.COMPLEX_UNIT_SP, TOP_METRICS_TEXT_SIZE_SP);
+
+        String partGas = String.format(Locale.US, "PO2Mix [%.1f]  |  PO2Hipo [%.1f]  |  PO2Hiper [%.1f]",
+                po2Mix, po2Hipo, po2Hiper);
+        String partO2 = String.format(Locale.US, "  |  SpO2: %d%%", spo2);
         String partHR = String.format(Locale.US, "  |  HR: %d bpm", hr);
         String partPI = String.format(Locale.US, "  |  PI: %.1f%%", pi);
         String partPower = String.format(Locale.US, "  |  Power O2 %d%% / H10 %d%%", batteryO2, batteryH10);
 
         SpannableStringBuilder builder = new SpannableStringBuilder();
-
-        int start = 0;
-        builder.append(partO2);
-        builder.setSpan(new ForegroundColorSpan(Color.CYAN), start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-
-        start = builder.length();
-        builder.append(partHR);
-        builder.setSpan(new ForegroundColorSpan(Color.GREEN), start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-
-        start = builder.length();
-        builder.append(partPI);
-        builder.setSpan(new ForegroundColorSpan(Color.YELLOW), start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-
-        start = builder.length();
-        builder.append(partPower);
-        builder.setSpan(new ForegroundColorSpan(Color.RED), start, builder.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        appendColoredSegment(builder, partGas, Color.WHITE);
+        appendColoredSegment(builder, partO2, Color.CYAN);
+        appendColoredSegment(builder, partHR, Color.GREEN);
+        appendColoredSegment(builder, partPI, Color.YELLOW);
+        appendColoredSegment(builder, partPower, Color.RED);
 
         tvLiveMetrics.setText(builder);
     }
