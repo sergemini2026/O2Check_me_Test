@@ -92,6 +92,9 @@ public class HrvForegroundService extends Service {
     private volatile boolean isPostiTraceActive = false;
     private volatile boolean postiCompletionTriggered = false;
 
+    // Флаг завершения начальной автоподстройки на первых 100 интервалах (синхронизируется из MainActivity)
+    private volatile boolean calibrationCompleted = false;
+
     // Флаг активного режима без видео- и аудио-модуляции (управляется из активности через btnTest)
     private volatile boolean withoutModulationMode = false;
 
@@ -919,6 +922,22 @@ public class HrvForegroundService extends Service {
         return withoutModulationMode;
     }
 
+    public void setCalibrationCompleted(boolean completed) {
+        this.calibrationCompleted = completed;
+    }
+
+    public boolean isCalibrationCompleted() {
+        return calibrationCompleted;
+    }
+
+    /**
+     * Единый флаг наличия модуляции для логики RtRt:
+     * false — до завершения первых 100 интервалов, при активном Тесте PSTI или при активной кнопке без модуляции.
+     */
+    public boolean isModulationEnabled() {
+        return isRecording && calibrationCompleted && !isPostiTraceActive && !withoutModulationMode;
+    }
+
     public void setAudioResource(int resId) {
         this.currentAudioResId = resId;
         if (isRecording && !isPostiTraceActive && !withoutModulationMode) {
@@ -1223,6 +1242,7 @@ public class HrvForegroundService extends Service {
         sliceCounter = 0;
         dumpCounter = 1;
         currentBlockNumber = 1;
+        calibrationCompleted = false;
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
         currentBreathRatio = "1/1";
@@ -1254,6 +1274,7 @@ public class HrvForegroundService extends Service {
 
     public void stopSessionRecording() {
         isRecording = false;
+        calibrationCompleted = false;
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
         withoutModulationMode = false;
@@ -1766,7 +1787,7 @@ public class HrvForegroundService extends Service {
                 int fullCyclesInSlice;
                 float startContourPhase;
                 long windowDurationMs;
-                boolean isContourReady;
+                final boolean modulationEnabled = isModulationEnabled();
 
                 synchronized (contourLock) {
                     endContourPhase = getServiceContourPhase();
@@ -1787,9 +1808,6 @@ public class HrvForegroundService extends Service {
                     lastMicroContourPhase = endContourPhase;
                     lastMicroSliceTotalCycles = contourTotalFullCycles;
                     contourCompletedFullCycles = contourTotalFullCycles;
-
-                    MasterClock clock = serviceMasterClock;
-                    isContourReady = contourActive && (clock != null && clock.isRunning());
                 }
 
                 double nExp = 0.0;
@@ -1798,7 +1816,7 @@ public class HrvForegroundService extends Service {
                 double currentDeviation = 0.0;
                 double trendDelta = 0.0;
 
-                if (!isPostiTraceActive && isContourReady) {
+                if (modulationEnabled) {
                     nExp = HrvCalculator.calculateExpectedCycles(windowDurationMs, currentModulationPeriodMs);
                     nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCyclesInSlice);
                     cycleIaPct = HrvCalculator.calculateCycleAttractorIndexPercent(nFact, nExp);
@@ -1863,8 +1881,8 @@ public class HrvForegroundService extends Service {
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b, contourReady=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
-                            sliceCounter, dumpCounter, isPostiTraceActive, isContourReady, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
+                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b, modEnabled=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
+                            sliceCounter, dumpCounter, isPostiTraceActive, modulationEnabled, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
                 }
 
                 if (callback != null) {
@@ -1905,6 +1923,7 @@ public class HrvForegroundService extends Service {
     @Override
     public void onDestroy() {
         isRecording = false;
+        calibrationCompleted = false;
         isPostiTraceActive = false;
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
