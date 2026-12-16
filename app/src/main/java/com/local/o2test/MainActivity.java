@@ -31,13 +31,10 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -50,7 +47,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
     private static final String PREF_NAME = "O2AppPrefs";
 
-    private static final int PI_SMOOTHING_WINDOW = 5;
     private static final int CALIBRATION_TARGET = 100;
     private static final int TARGET_RR_PER_DUMP = 300;
     private static final float PRESET_DISABLED_ALPHA = 0.45f;
@@ -93,7 +89,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private String currentWorkoutMode = "Базовый мониторинг";
     private final List<DataPoint> sessionData = new ArrayList<>();
     private final List<Integer> phaseBuffer = new ArrayList<>();
-    private final Queue<Float> piWindow = new LinkedList<>();
     private final SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm:ss", Locale.US);
 
     private double lastPstiScore = 0.0;
@@ -136,7 +131,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private String lastSessionSummaryText = "";
 
     private int currentSpo2 = 0;
-    private float currentPi = 0.0f;
     private int currentBattery = 0;
     private int currentPolarHr = 0;
     private int currentPolarBattery = 0;
@@ -1271,7 +1265,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         int polarBatt = polarManager != null ? polarManager.getBatteryLevel() : currentPolarBattery;
         boolean isPolarActive = polarManager != null && polarManager.isConnected();
         int hrToDisplay = isPolarActive ? currentPolarHr : 0;
-        UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, hrToDisplay, currentPi, currentBattery, polarBatt);
+        UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, hrToDisplay, 0f, currentBattery, polarBatt);
 
         if (ui.pacerView != null) {
             ui.pacerView.setBreathRatio(currentBreathRatio);
@@ -1758,7 +1752,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
         synchronized (sessionData) { sessionData.clear(); }
         synchronized (phaseBuffer) { phaseBuffer.clear(); }
-        piWindow.clear();
         prevRrMs = 0;
         consecutiveArtifactsCount = 0;
         if (ui.chartView != null) ui.chartView.clearData();
@@ -1890,7 +1883,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         synchronized (phaseBuffer) {
             phaseBuffer.clear();
         }
-        piWindow.clear();
         prevRrMs = 0;
         consecutiveArtifactsCount = 0;
         sessionStartTime = 0L;
@@ -1935,14 +1927,6 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
     }
 
-    private float getSmoothedPi(float rawPi) {
-        piWindow.add(rawPi);
-        if (piWindow.size() > PI_SMOOTHING_WINDOW) piWindow.poll();
-        float sum = 0f;
-        for (float val : piWindow) sum += val;
-        return sum / piWindow.size();
-    }
-
     @Override
     public void onLog(String message) {
         runOnUiThread(() -> {
@@ -1959,23 +1943,21 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     public void onDataReceived(byte[] data) {
         O2Parser.ParseResult res = O2Parser.parse(data);
         long now = System.currentTimeMillis();
-        float smoothedPi = getSmoothedPi(res.pi);
 
         currentSpo2 = res.spo2;
-        currentPi = smoothedPi;
         currentBattery = res.battery;
 
         boolean isPolarActive = polarManager != null && polarManager.isConnected();
         int hrToDisplay = isPolarActive ? currentPolarHr : res.hr;
         int polarBatt = polarManager != null ? polarManager.getBatteryLevel() : currentPolarBattery;
 
-        runOnUiThread(() -> UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, hrToDisplay, currentPi, currentBattery, polarBatt));
+        runOnUiThread(() -> UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, hrToDisplay, 0f, currentBattery, polarBatt));
 
         if (!isPolarActive && res.isFingerOn && isRecording) {
             if (sessionStartTime == 0) sessionStartTime = now;
             int elapsedSec = (int) ((now - sessionStartTime) / 1000);
             String timestamp = timeFormat.format(new Date(now));
-            DataPoint dp = new DataPoint(timestamp, elapsedSec, currentSpo2, res.hr, currentPi, 0);
+            DataPoint dp = new DataPoint(timestamp, elapsedSec, currentSpo2, res.hr, 0f, 0);
 
             synchronized (sessionData) { sessionData.add(dp); }
             if (isBound && hrvService != null) {
@@ -2000,7 +1982,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             int polarBatt = polarManager != null ? polarManager.getBatteryLevel() : currentPolarBattery;
             boolean isPolarActive = polarManager != null && polarManager.isConnected();
             int hrToDisplay = isPolarActive ? currentPolarHr : 0;
-            runOnUiThread(() -> UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, hrToDisplay, currentPi, currentBattery, polarBatt));
+            runOnUiThread(() -> UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, hrToDisplay, 0f, currentBattery, polarBatt));
         }
 
         @Override
@@ -2101,7 +2083,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     if (sessionStartTime == 0) sessionStartTime = now;
                     float elapsedSec = (now - sessionStartTime) / 1000f;
                     String timestamp = timeFormat.format(new Date(now));
-                    DataPoint dp = new DataPoint(timestamp, (int) elapsedSec, currentSpo2, currentPolarHr, currentPi, rrMs);
+                    DataPoint dp = new DataPoint(timestamp, (int) elapsedSec, currentSpo2, currentPolarHr, 0f, rrMs);
 
                     synchronized (sessionData) { sessionData.add(dp); }
                     if (isBound && hrvService != null) {
@@ -2110,7 +2092,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     int polarBatt = polarManager != null ? polarManager.getBatteryLevel() : currentPolarBattery;
 
                     runOnUiThread(() -> {
-                        UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, currentPolarHr, currentPi, currentBattery, polarBatt);
+                        UiBuilder.updateStatusHeader(ui.tvLiveMetrics, currentSpo2, currentPolarHr, 0f, currentBattery, polarBatt);
                         ui.chartView.addDataPoint(dp);
                         animateHeartPulse();
                     });
