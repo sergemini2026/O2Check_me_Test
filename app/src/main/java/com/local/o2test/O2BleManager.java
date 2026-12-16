@@ -18,12 +18,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.io.ByteArrayOutputStream;
-import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Queue;
 import java.util.Set;
 import java.util.UUID;
 
@@ -47,15 +42,10 @@ public class O2BleManager {
     private BluetoothLeScanner scanner;
     private BluetoothGatt bluetoothGatt;
     private BluetoothGattCharacteristic writeChar;
-
+    
     private final Set<String> discoveredDevices = new HashSet<>();
     private final Set<String> discoveredPolarDevices = new HashSet<>();
     private boolean isConnecting = false;
-
-    // Очередь дескрипторов 0x2902 для последовательной записи (ожидание каждого onDescriptorWrite)
-    private final Queue<BluetoothGattDescriptor> pendingNotifyDescriptors = new LinkedList<>();
-    // Счётчик тиков опроса для периодической проверки ответа на sendPpgRequest()
-    private int pollTickCounter = 0;
 
     private final ByteArrayOutputStream packetBuffer = new ByteArrayOutputStream();
 
@@ -121,7 +111,7 @@ public class O2BleManager {
                         isConnecting = true;
                         listener.onLog(">>> ДАТЧИК O2 ОБНАРУЖЕН: " + name + " <<<");
                         connectToDevice(device);
-                    }
+                    } 
                     // 4. Передача Polar H10 (СТРОГО ОДИН РАЗ на каждый MAC-адрес)
                     else if (isPolar) {
                         if (discoveredPolarDevices.add(address)) {
@@ -149,8 +139,6 @@ public class O2BleManager {
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         listener.onLog("O2: Соединение разорвано.");
                         isConnecting = false;
-                        pendingNotifyDescriptors.clear();
-                        pollTickCounter = 0;
                         stopTimer();
                     }
                 }
@@ -158,145 +146,44 @@ public class O2BleManager {
                 @Override
                 public void onServicesDiscovered(BluetoothGatt gatt, int status) {
                     if (status == BluetoothGatt.GATT_SUCCESS) {
-                        pendingNotifyDescriptors.clear();
-                        pollTickCounter = 0;
+                        BluetoothGattService service = gatt.getService(SERVICE_UUID);
+                        if (service != null) {
+                            writeChar = service.getCharacteristic(WRITE_CHAR_UUID);
+                            BluetoothGattCharacteristic notifyChar = service.getCharacteristic(NOTIFY_CHAR_UUID);
 
-                        List<BluetoothGattService> services = gatt.getServices();
-                        listener.onLog("O2: Найдено сервисов: " + (services != null ? services.size() : 0));
-
-                        BluetoothGattCharacteristic priorityNotifyChar = null;
-                        List<BluetoothGattCharacteristic> allNotifyChars = new ArrayList<>();
-
-                        if (services != null) {
-                            for (BluetoothGattService svc : services) {
-                                UUID svcUuid = svc.getUuid();
-                                boolean isTargetService = SERVICE_UUID.equals(svcUuid);
-                                listener.onLog("  [SVC] " + svcUuid + (isTargetService ? " (TARGET)" : ""));
-
-                                for (BluetoothGattCharacteristic ch : svc.getCharacteristics()) {
-                                    UUID chUuid = ch.getUuid();
-                                    int props = ch.getProperties();
-                                    boolean canNotify = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0;
-                                    boolean canIndicate = (props & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0;
-                                    boolean canRead = (props & BluetoothGattCharacteristic.PROPERTY_READ) != 0;
-                                    boolean canWrite = (props & (BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0;
-
-                                    listener.onLog(String.format(
-                                            Locale.US,
-                                            "    [CHR] %s | props: N=%b I=%b R=%b W=%b",
-                                            chUuid, canNotify, canIndicate, canRead, canWrite
-                                    ));
-
-                                    if (isTargetService && WRITE_CHAR_UUID.equals(chUuid)) {
-                                        writeChar = ch;
-                                    }
-                                    if (isTargetService && NOTIFY_CHAR_UUID.equals(chUuid)) {
-                                        priorityNotifyChar = ch;
-                                    }
-                                    if (canNotify || canIndicate) {
-                                        allNotifyChars.add(ch);
-                                    }
+                            if (notifyChar != null) {
+                                listener.onLog("O2: Подписка на поток данных...");
+                                gatt.setCharacteristicNotification(notifyChar, true);
+                                BluetoothGattDescriptor descriptor = notifyChar.getDescriptor(CLIENT_CONFIG_DESCRIPTOR);
+                                if (descriptor != null) {
+                                    descriptor.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
+                                    gatt.writeDescriptor(descriptor);
                                 }
                             }
-                        }
-
-                        // Сначала ставим приоритетную характеристику NOTIFY_CHAR_UUID, затем остальные найденные notify/indicate-характеристики
-                        if (priorityNotifyChar != null) {
-                            enqueueCharacteristicNotification(gatt, priorityNotifyChar);
-                        }
-                        for (BluetoothGattCharacteristic ch : allNotifyChars) {
-                            if (ch != priorityNotifyChar) {
-                                enqueueCharacteristicNotification(gatt, ch);
-                            }
-                        }
-
-                        if (!pendingNotifyDescriptors.isEmpty()) {
-                            listener.onLog("O2: Запуск подписки на характеристик уведомлений: " + pendingNotifyDescriptors.size());
-                            processNextNotifyDescriptor(gatt);
-                        } else {
-                            listener.onLog("O2: Характеристики с NOTIFY/INDICATE не найдены; запуск опроса...");
-                            startPeriodicRequest();
                         }
                     }
                 }
 
                 @Override
                 public void onDescriptorWrite(BluetoothGatt gatt, BluetoothGattDescriptor descriptor, int status) {
-                    UUID charUuid = (descriptor != null && descriptor.getCharacteristic() != null)
-                            ? descriptor.getCharacteristic().getUuid()
-                            : null;
-                    listener.onLog("O2: onDescriptorWrite char=" + charUuid + " status=" + status);
-                    processNextNotifyDescriptor(gatt);
+                    if (status == BluetoothGatt.GATT_SUCCESS) {
+                        listener.onLog("O2: Канал готов. Запуск интервала опроса...");
+                        startPeriodicRequest();
+                    }
                 }
 
                 @Override
                 public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic) {
-                    if (characteristic != null) {
-                        byte[] val = characteristic.getValue();
-                        listener.onLog("[O2_CHR_RX] uuid=" + characteristic.getUuid()
-                                + " len=" + (val != null ? val.length : 0));
-                        handleIncomingChunk(val);
-                    }
+                    handleIncomingChunk(characteristic.getValue());
                 }
 
                 @Override
                 public void onCharacteristicChanged(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic, byte[] value) {
-                    if (characteristic != null) {
-                        listener.onLog("[O2_CHR_RX] uuid=" + characteristic.getUuid()
-                                + " len=" + (value != null ? value.length : 0));
-                    }
                     handleIncomingChunk(value);
                 }
             });
         } catch (SecurityException e) {
             listener.onLog("Ошибка подключения O2: " + e.getMessage());
-        }
-    }
-
-    private void enqueueCharacteristicNotification(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic) {
-        if (gatt == null || characteristic == null) return;
-        try {
-            gatt.setCharacteristicNotification(characteristic, true);
-            BluetoothGattDescriptor descriptor = characteristic.getDescriptor(CLIENT_CONFIG_DESCRIPTOR);
-            if (descriptor != null) {
-                pendingNotifyDescriptors.offer(descriptor);
-            } else {
-                listener.onLog("O2: Включен local notify без 0x2902 для char=" + characteristic.getUuid());
-            }
-        } catch (SecurityException e) {
-            listener.onLog("O2: Ошибка подписки на char=" + characteristic.getUuid() + ": " + e.getMessage());
-        }
-    }
-
-    private void processNextNotifyDescriptor(BluetoothGatt gatt) {
-        BluetoothGattDescriptor nextDescriptor = pendingNotifyDescriptors.poll();
-        if (nextDescriptor == null) {
-            listener.onLog("O2: Все подписки на уведомления оформлены. Запуск интервала опроса...");
-            startPeriodicRequest();
-            return;
-        }
-
-        UUID ownerCharUuid = nextDescriptor.getCharacteristic() != null
-                ? nextDescriptor.getCharacteristic().getUuid()
-                : null;
-        try {
-            int props = nextDescriptor.getCharacteristic() != null
-                    ? nextDescriptor.getCharacteristic().getProperties()
-                    : 0;
-            boolean isIndicateOnly = (props & BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0
-                    && (props & BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0;
-
-            nextDescriptor.setValue(isIndicateOnly
-                    ? BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
-                    : BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
-            boolean started = gatt.writeDescriptor(nextDescriptor);
-            listener.onLog("O2: Запись дескриптора 0x2902 для char=" + ownerCharUuid + " (started=" + started + ")");
-            if (!started) {
-                processNextNotifyDescriptor(gatt);
-            }
-        } catch (SecurityException e) {
-            listener.onLog("O2: Ошибка записи дескриптора для char=" + ownerCharUuid + ": " + e.getMessage());
-            processNextNotifyDescriptor(gatt);
         }
     }
 
@@ -319,16 +206,10 @@ public class O2BleManager {
     }
 
     private void startPeriodicRequest() {
-        stopTimer();
-        pollTickCounter = 0;
         timerRunnable = new Runnable() {
             @Override
             public void run() {
                 sendRtDataRequest();
-                pollTickCounter++;
-                if (pollTickCounter % 3 == 0) {
-                    sendPpgRequest();
-                }
                 timerHandler.postDelayed(this, 3000);
             }
         };
@@ -362,8 +243,6 @@ public class O2BleManager {
 
     public void close() {
         stopTimer();
-        pendingNotifyDescriptors.clear();
-        pollTickCounter = 0;
         if (bluetoothGatt != null) {
             try {
                 bluetoothGatt.close();
