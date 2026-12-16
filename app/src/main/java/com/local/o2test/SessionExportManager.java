@@ -41,7 +41,7 @@ public class SessionExportManager {
         void onLog(String message);
     }
 
-    // Возвращает прямое значение RtRt в диапазоне [0.0..100.0] без инверсии 100.0 - rawRtRt
+    // Возвращает прямое значение RtRt в диапазоне [0.0..100.0]
     private static double toDirectRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
@@ -49,7 +49,7 @@ public class SessionExportManager {
         return Math.max(0.0, Math.min(100.0, rawRtRt));
     }
 
-    // Форматирует прямое значение RtRt в строку без инверсии
+    // Форматирует прямое значение RtRt в строку
     private static String formatDirectRtRt(double rawRtRt) {
         double directValue = toDirectRtRt(rawRtRt);
         if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
@@ -275,7 +275,7 @@ public class SessionExportManager {
 
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
 
-                // Единый расчёт прямого RtRt по серии EMA без инверсии 100 - value
+                // Единый расчёт прямого RtRt по серии EMA
                 double computedRawRtRt = Double.NaN;
                 if (!effectiveEmaSeries.isEmpty()) {
                     computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
@@ -369,6 +369,7 @@ public class SessionExportManager {
                         lastPstiScore,
                         lastPstiLfHfRatio,
                         pstiHistory,
+                        finalRtRt,
                         new PdfExporter.PdfExportCallback() {
                             @Override
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
@@ -438,7 +439,7 @@ public class SessionExportManager {
         return result;
     }
 
-    // Вычисляет прямое значение RtRt (%) по средним EMA макродампов без инверсии
+    // Резервный расчёт прямого значения RtRt (%) по снимкам сессии вне фазы PSTI
     private static double computeDirectMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
@@ -448,7 +449,6 @@ public class SessionExportManager {
         for (HrvSnapshotEntity slice : slices) {
             if (slice == null) continue;
             if (slice.isPstiPhase()) continue;
-            if (slice.isMacroDump()) continue;
 
             double emaVal = slice.getEma();
             if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
