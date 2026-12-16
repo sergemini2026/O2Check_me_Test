@@ -18,6 +18,8 @@ import java.util.concurrent.Executors;
 public class AudioPacerEngine {
     private static final String TAG = "AudioPacerEngine";
     private static final int SAMPLE_RATE = 48000; // Повышенная частота для высокого качества
+    private static final int PHASE_ALIGN_RAMP_SAMPLES = 2400; // 50 мс при 48000 Гц для бескликовой фазовой привязки
+    private static final double TWO_PI = 2.0 * Math.PI;
 
     private AudioTrack audioTrack;
     private volatile boolean isRunning = false;
@@ -70,6 +72,32 @@ public class AudioPacerEngine {
             }
         }
         return p;
+    }
+
+    /**
+     * Единая фазовая огибающая [0.0..1.0] на цикле mappedPhase, согласованная с BreatheAnimationView:
+     * минимум в начале/конце цикла и максимум в середине отображаемого цикла.
+     */
+    private static float computeBreathingEnvelope(float mappedPhase) {
+        float p = Math.max(0.0f, Math.min(1.0f, mappedPhase));
+        if (p <= 0.5f) {
+            float t = p * 2.0f;
+            return (float) (0.5 * (1.0 - Math.cos(t * Math.PI)));
+        } else {
+            float t = (p - 0.5f) * 2.0f;
+            return (float) (0.5 * (1.0 + Math.cos(t * Math.PI)));
+        }
+    }
+
+    /**
+     * Нормализация угла в радианах к диапазону [-PI, +PI] для кратчайшей бескликовой подтяжки фазы.
+     */
+    private static double wrapAngleSigned(double radians) {
+        double wrapped = (radians + Math.PI) % TWO_PI;
+        if (wrapped < 0.0) {
+            wrapped += TWO_PI;
+        }
+        return wrapped - Math.PI;
     }
 
     /**
@@ -186,8 +214,17 @@ public class AudioPacerEngine {
             int pcmIndex = 0;
 
             double baseFreq = 150.0;
-            double phaseLeft = 0;
-            double phaseRight = 0;
+            double binauralDelta = 7.83;
+            double phaseLeft = 0.0;
+            double phaseRight = 0.0;
+
+            boolean hasPrevMappedPhase = false;
+            float prevMappedPhase = 0.0f;
+
+            // Состояние плавной фазовой коррекции на границе цикла без скачков амплитуды и щелчков
+            int alignSamplesRemaining = 0;
+            double alignStepLeft = 0.0;
+            double alignStepRight = 0.0;
 
             // Цикл работает пока идет сессия ИЛИ пока не завершился плавный Fade-out звука
             while (isRunning || currentVolumeGain > 0.0f) {
@@ -205,16 +242,28 @@ public class AudioPacerEngine {
                     }
                 }
 
-                // Бинауральный ритм на частоте Шумана (7.83 Гц), согласованный с периодом MasterClock
-                double binauralDelta = 7.83;
-                double freqLeft = baseFreq;
-                double freqRight = baseFreq + binauralDelta;
-
-                // Шаг Б.4: отображаем фазу с учётом соотношения вдох/выдох ("1/1" или "1/2")
+                // Отображаем фазу с учётом соотношения вдох/выдох ("1/1" или "1/2")
                 float mappedPhase = mapPhaseForRatio(phase, activeRatio);
 
-                // Единая амплитудная огибающая для основного трека и бинаурального сигнала с учетом фазы и гейна
-                float volumeEnvelope = (float) (0.4f + 0.6f * Math.abs(Math.sin(mappedPhase * Math.PI))) * currentVolumeGain;
+                // Фиксируем переход через границу цикла mappedPhase и запускаем плавную фазовую подтяжку
+                if (hasPrevMappedPhase) {
+                    float deltaPhase = mappedPhase - prevMappedPhase;
+                    boolean wrappedForward = (deltaPhase < -0.5f);
+                    boolean jumpedBackward = (deltaPhase > 0.5f);
+                    if (wrappedForward || jumpedBackward) {
+                        double errLeft = wrapAngleSigned(-phaseLeft);
+                        double errRight = wrapAngleSigned(-phaseRight);
+                        alignSamplesRemaining = PHASE_ALIGN_RAMP_SAMPLES;
+                        alignStepLeft = errLeft / PHASE_ALIGN_RAMP_SAMPLES;
+                        alignStepRight = errRight / PHASE_ALIGN_RAMP_SAMPLES;
+                    }
+                }
+                prevMappedPhase = mappedPhase;
+                hasPrevMappedPhase = true;
+
+                // Единая косинусоидальная амплитудная огибающая (согласована с BreatheAnimationView)
+                float cycleShape = computeBreathingEnvelope(mappedPhase);
+                float volumeEnvelope = (0.4f + 0.6f * cycleShape) * currentVolumeGain;
 
                 for (int i = 0; i < outBuffer.length; i += 2) {
                     short ambientL = 0;
@@ -232,15 +281,27 @@ public class AudioPacerEngine {
                         }
                     }
 
-                    // Модуляция основного аудиосигнала амплитудной огибающей
+                    // Модуляция основного аудиосигнала единой амплитудной огибающей
                     short modAmbientL = (short) (ambientL * volumeEnvelope);
                     short modAmbientR = (short) (ambientR * volumeEnvelope);
 
-                    phaseLeft += 2.0 * Math.PI * freqLeft / SAMPLE_RATE;
-                    phaseRight += 2.0 * Math.PI * freqRight / SAMPLE_RATE;
+                    double stepLeft = TWO_PI * baseFreq / SAMPLE_RATE;
+                    double stepRight = TWO_PI * (baseFreq + binauralDelta) / SAMPLE_RATE;
 
-                    if (phaseLeft > 2.0 * Math.PI) phaseLeft -= 2.0 * Math.PI;
-                    if (phaseRight > 2.0 * Math.PI) phaseRight -= 2.0 * Math.PI;
+                    if (alignSamplesRemaining > 0) {
+                        stepLeft += alignStepLeft;
+                        stepRight += alignStepRight;
+                        alignSamplesRemaining--;
+                    }
+
+                    phaseLeft += stepLeft;
+                    phaseRight += stepRight;
+
+                    if (phaseLeft >= TWO_PI) phaseLeft -= TWO_PI;
+                    else if (phaseLeft < 0.0) phaseLeft += TWO_PI;
+
+                    if (phaseRight >= TWO_PI) phaseRight -= TWO_PI;
+                    else if (phaseRight < 0.0) phaseRight += TWO_PI;
 
                     // Модуляция бинаурального сигнала (7.83 Гц) той же амплитудной огибающей
                     short binauralL = (short) (Math.sin(phaseLeft) * 1500 * volumeEnvelope);
