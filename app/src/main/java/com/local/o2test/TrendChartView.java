@@ -20,7 +20,6 @@ public class TrendChartView extends View {
     private final Paint paintSubText = new Paint();
     private final Paint paintSpO2 = new Paint();
     private final Paint paintHR = new Paint();
-    private final Paint paintPI = new Paint();
     private final Paint paintCursor = new Paint();
     private final Paint paintTooltipBg = new Paint();
 
@@ -59,11 +58,6 @@ public class TrendChartView extends View {
         paintHR.setStrokeWidth(4f);
         paintHR.setStyle(Paint.Style.STROKE);
         paintHR.setAntiAlias(true);
-
-        paintPI.setColor(Color.YELLOW);
-        paintPI.setStrokeWidth(4f);
-        paintPI.setStyle(Paint.Style.STROKE);
-        paintPI.setAntiAlias(true);
 
         paintCursor.setColor(Color.WHITE);
         paintCursor.setStrokeWidth(2f);
@@ -120,6 +114,7 @@ public class TrendChartView extends View {
 
         float availableH = h - topPad - bottomPad;
         float zoneH = availableH / 3f;
+        float pulseZoneH = 2f * zoneH;
         float plotW = w - leftPad - rightPad;
 
         // СКОЛЬЗЯЩЕЕ ОКНО (Показываем только последние 5 минут = 300 секунд)
@@ -129,7 +124,7 @@ public class TrendChartView extends View {
         float endSec = Math.max(startSec + VIEW_WINDOW_SEC, 60f);
         float timeRange = endSec - startSec;
 
-        // 1. Сетка SpO2
+        // 1. Сетка SpO2 (1/3 высоты области графиков)
         int[] o2Ticks = {100, 95, 90, 85, 80};
         for (int val : o2Ticks) {
             float ratio = (val - 80f) / (100f - 80f);
@@ -138,7 +133,7 @@ public class TrendChartView extends View {
             canvas.drawText(val + "%", leftPad + 5f, y + 5f, paintSubText);
         }
 
-        // 2. Расчет ДИНАМИЧЕСКОГО масштаба оси Y для ЧСС только для ВИДИМЫХ точек
+        // 2. Расчет ДИНАМИЧЕСКОГО масштаба оси Y для ЧСС только для ВИДИМЫХ точек (2/3 высоты области графиков)
         float minHR = Float.MAX_VALUE;
         float maxHR = Float.MIN_VALUE;
 
@@ -167,7 +162,7 @@ public class TrendChartView extends View {
 
         for (int i = 0; i <= 4; i++) {
             float ratio = 1.0f - (i / 4.0f);
-            float y = (topPad + 2 * zoneH) - ratio * zoneH;
+            float y = (topPad + 3 * zoneH) - ratio * pulseZoneH;
 
             float val;
             if (maxVal <= 0.001f || logDenominator <= 0.0001f) {
@@ -180,16 +175,7 @@ public class TrendChartView extends View {
             canvas.drawText(String.format(Locale.US, "%.0f", val), leftPad + 5f, y + 5f, paintSubText);
         }
 
-        // 3. Сетка PI
-        int[] piTicks = {2, 1, 0};
-        for (int val : piTicks) {
-            float ratio = (val - 0f) / (2f - 0f);
-            float y = (topPad + 3 * zoneH) - ratio * zoneH;
-            canvas.drawLine(leftPad, y, w - rightPad, y, paintGrid);
-            canvas.drawText(val + "%", leftPad + 5f, y + 5f, paintSubText);
-        }
-
-        // 4. Временная шкала со скользящим окном
+        // 3. Временная шкала со скользящим окном
         float timeStepSec = 60f;
         float firstGrid = (float) Math.ceil(startSec / timeStepSec) * timeStepSec;
 
@@ -204,23 +190,20 @@ public class TrendChartView extends View {
         }
 
         paintText.setColor(Color.CYAN); canvas.drawText("O2", 15f, topPad + zoneH * 0.55f, paintText);
-        paintText.setColor(Color.GREEN); canvas.drawText("Pulse", 15f, topPad + zoneH * 1.55f, paintText);
-        paintText.setColor(Color.YELLOW); canvas.drawText("PI", 15f, topPad + zoneH * 2.55f, paintText);
+        paintText.setColor(Color.GREEN); canvas.drawText("Pulse", 15f, topPad + zoneH * 2.05f, paintText);
 
         if (points.isEmpty()) return;
 
         DataPoint last = points.get(points.size() - 1);
         paintText.setColor(Color.CYAN); canvas.drawText(last.spo2 + "%", w - rightPad + 15f, topPad + zoneH * 0.55f, paintText);
-        paintText.setColor(Color.GREEN); canvas.drawText(last.hr + "", w - rightPad + 15f, topPad + zoneH * 1.55f, paintText);
-        paintText.setColor(Color.YELLOW); canvas.drawText(String.format(Locale.US, "%.1f%%", last.pi), w - rightPad + 15f, topPad + zoneH * 2.55f, paintText);
+        paintText.setColor(Color.GREEN); canvas.drawText(last.hr + "", w - rightPad + 15f, topPad + zoneH * 2.05f, paintText);
 
         if (points.size() < 2) return;
 
         Path pathSpO2 = new Path();
         Path pathHR = new Path();
-        Path pathPI = new Path();
 
-        float prevX = 0, prevYSpO2 = 0, prevYPI = 0;
+        float prevX = 0, prevYSpO2 = 0;
         boolean firstPoint = true;
 
         canvas.save();
@@ -244,36 +227,28 @@ public class TrendChartView extends View {
                 normHR = (float) (Math.log(1.0 + hrVal * k) / logDenominator);
             }
             normHR = Math.max(0f, Math.min(1.0f, normHR));
-            float yHR = (topPad + 2 * zoneH) - (normHR * zoneH);
-
-            float normPI = (Math.max(0f, Math.min(2f, dp.pi)) - 0f) / 2f;
-            float yPI = (topPad + 3 * zoneH) - (normPI * zoneH);
+            float yHR = (topPad + 3 * zoneH) - (normHR * pulseZoneH);
 
             if (firstPoint) {
                 pathSpO2.moveTo(x, ySpO2);
                 pathHR.moveTo(x, yHR);
-                pathPI.moveTo(x, yPI);
                 firstPoint = false;
             } else {
                 float midX = (prevX + x) / 2f;
                 float midYSpO2 = (prevYSpO2 + ySpO2) / 2f;
-                float midYPI = (prevYPI + yPI) / 2f;
 
                 pathSpO2.quadTo(prevX, prevYSpO2, midX, midYSpO2);
-                pathPI.quadTo(prevX, prevYPI, midX, midYPI);
                 pathHR.lineTo(x, yHR);
             }
-            prevX = x; prevYSpO2 = ySpO2; prevYPI = yPI;
+            prevX = x; prevYSpO2 = ySpO2;
         }
 
         if (!firstPoint) {
             pathSpO2.lineTo(prevX, prevYSpO2);
-            pathPI.lineTo(prevX, prevYPI);
         }
 
         canvas.drawPath(pathSpO2, paintSpO2);
         canvas.drawPath(pathHR, paintHR);
-        canvas.drawPath(pathPI, paintPI);
 
         canvas.restore();
 
@@ -294,9 +269,9 @@ public class TrendChartView extends View {
             }
 
             if (closest != null) {
-                String info = String.format(Locale.US, "[%dm%ds] O2:%d%% | HR:%d | PI:%.1f%%",
+                String info = String.format(Locale.US, "[%dm%ds] O2:%d%% | HR:%d",
                         (int) closest.elapsedSec / 60, (int) closest.elapsedSec % 60,
-                        closest.spo2, closest.hr, closest.pi);
+                        closest.spo2, closest.hr);
 
                 float boxW = 390f;
                 float boxH = 36f;
