@@ -138,6 +138,8 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private int currentSpo2 = 0;
     private float currentPi = 0.0f;
     private int currentBattery = 0;
+    // Счётчик входящих BLE-пакетов от пульсоксиметра для прореженного логирования штатных кадров 0x55
+    private int o2DiagFrameCounter = 0;
     private int currentPolarHr = 0;
     private int currentPolarBattery = 0;
     private int prevRrMs = 0;
@@ -1943,6 +1945,23 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         return sum / piWindow.size();
     }
 
+    private static boolean hasNonZeroCandidateBytes(byte[] data) {
+        if (data == null || data.length == 0) {
+            return false;
+        }
+        for (int i = 8; i <= 13 && i < data.length; i++) {
+            if ((data[i] & 0xFF) != 0) {
+                return true;
+            }
+        }
+        for (int i = 15; i <= 19 && i < data.length; i++) {
+            if ((data[i] & 0xFF) != 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public void onLog(String message) {
         runOnUiThread(() -> {
@@ -1960,6 +1979,28 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         O2Parser.ParseResult res = O2Parser.parse(data);
         long now = System.currentTimeMillis();
         float smoothedPi = getSmoothedPi(res.pi);
+
+        if (DEBUG && data != null && data.length > 0) {
+            o2DiagFrameCounter++;
+            int headerByte = data[0] & 0xFF;
+            boolean isNonStandardHeader = (headerByte != 0x55);
+            boolean hasCandidateNonZero = hasNonZeroCandidateBytes(data);
+            boolean isPeriodicSample = (o2DiagFrameCounter % 25 == 0);
+
+            if (isNonStandardHeader || hasCandidateNonZero || isPeriodicSample) {
+                String reason = isNonStandardHeader ? "OTHER_HDR" : (hasCandidateNonZero ? "NONZERO_CAND" : "PERIODIC");
+                onLog(String.format(
+                        Locale.US,
+                        "[O2_PI_DIAG #%d %s] rawPi=%.2f smoothPi=%.2f finger=%b | %s",
+                        o2DiagFrameCounter,
+                        reason,
+                        res.pi,
+                        smoothedPi,
+                        res.isFingerOn,
+                        O2Parser.formatFrameDiagnostics(data)
+                ));
+            }
+        }
 
         currentSpo2 = res.spo2;
         currentPi = smoothedPi;
