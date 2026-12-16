@@ -60,16 +60,18 @@ public class O2Parser {
         }
         int len = data.length;
         int header = data[0] & 0xFF;
+        int b6 = len > 6 ? (data[6] & 0xFF) : -1;
         int b7 = len > 7 ? (data[7] & 0xFF) : -1;
         int b8 = len > 8 ? (data[8] & 0xFF) : -1;
+        int b9 = len > 9 ? (data[9] & 0xFF) : -1;
         int b10 = len > 10 ? (data[10] & 0xFF) : -1;
         int b14 = len > 14 ? (data[14] & 0xFF) : -1;
         int b16 = len > 16 ? (data[16] & 0xFF) : -1;
 
         return String.format(
                 Locale.US,
-                "len=%d hdr=0x%02X [7]=%d [8]=%d [10]=%d [14]=%d [16]=%d hex=[%s]",
-                len, header, b7, b8, b10, b14, b16, bytesToHex(data)
+                "len=%d hdr=0x%02X [6]=%d [7]=%d [8]=%d [9]=%d [10]=%d [14]=%d [16]=%d hex=[%s]",
+                len, header, b6, b7, b8, b9, b10, b14, b16, bytesToHex(data)
         );
     }
 }
