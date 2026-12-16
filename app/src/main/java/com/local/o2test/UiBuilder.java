@@ -734,14 +734,12 @@ public class UiBuilder {
                 po2Mix, po2Hipo, po2Hiper);
         String partO2 = String.format(Locale.US, "  |  SpO2: %d%%", spo2);
         String partHR = String.format(Locale.US, "  |  HR: %d bpm", hr);
-        String partPI = String.format(Locale.US, "  |  PI: %.1f%%", pi);
         String partPower = String.format(Locale.US, "  |  Power O2 %d%% / H10 %d%%", batteryO2, batteryH10);
 
         SpannableStringBuilder builder = new SpannableStringBuilder();
         appendColoredSegment(builder, partGas, Color.WHITE);
         appendColoredSegment(builder, partO2, Color.CYAN);
         appendColoredSegment(builder, partHR, Color.GREEN);
-        appendColoredSegment(builder, partPI, Color.YELLOW);
         appendColoredSegment(builder, partPower, Color.RED);
 
         tvLiveMetrics.setText(builder);
