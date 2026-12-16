@@ -126,6 +126,7 @@ public class PdfExporter {
             double pstiScore,
             double pstiRmssdRatio,
             List<Double> pstiHistory,
+            double sessionRtRt,
             PdfExportCallback callback
     ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
@@ -168,7 +169,8 @@ public class PdfExporter {
             }
         }
 
-        final double summaryRawRtRtFactPct = computeSummaryRawRtRtFactPct(orderedSlices);
+        // Единый итоговый RtRt сессии, переданный из SessionExportManager
+        final double summaryRawRtRtFactPct = toDirectRtRt(sessionRtRt);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -798,56 +800,6 @@ public class PdfExporter {
             result.addAll(bucket);
         }
         return result;
-    }
-
-    private static double computeSummaryRawRtRtFactPct(List<HrvSnapshotEntity> slices) {
-        if (slices == null || slices.isEmpty()) {
-            return 0.0;
-        }
-        Map<Integer, List<Double>> emaByDump = new LinkedHashMap<>();
-        for (HrvSnapshotEntity slice : slices) {
-            if (slice == null) continue;
-            if (slice.isPstiPhase()) continue;
-
-            double emaVal = slice.getEma();
-            if (Double.isNaN(emaVal) || Double.isInfinite(emaVal)) continue;
-
-            int dumpIdx = slice.getDumpIndex();
-            List<Double> list = emaByDump.get(dumpIdx);
-            if (list == null) {
-                list = new ArrayList<>();
-                emaByDump.put(dumpIdx, list);
-            }
-            list.add(emaVal);
-        }
-
-        List<Double> macroMeanEmas = new ArrayList<>();
-        for (List<Double> dumpEmas : emaByDump.values()) {
-            if (dumpEmas == null || dumpEmas.isEmpty()) continue;
-            double sum = 0.0;
-            int cnt = 0;
-            for (Double v : dumpEmas) {
-                if (v != null && !Double.isNaN(v) && !Double.isInfinite(v)) {
-                    sum += v;
-                    cnt++;
-                }
-            }
-            if (cnt > 0) {
-                macroMeanEmas.add(sum / cnt);
-            }
-        }
-
-        if (macroMeanEmas.isEmpty()) {
-            return 0.0;
-        }
-        double rtRtFact = HrvCalculator.calculateRetentionRatePct(
-                macroMeanEmas,
-                HrvCalculator.DEFAULT_RETENTION_THRESHOLD
-        );
-        if (Double.isNaN(rtRtFact) || Double.isInfinite(rtRtFact)) {
-            return 0.0;
-        }
-        return rtRtFact;
     }
 
     private static void copyFile(File src, File dst) throws IOException {
