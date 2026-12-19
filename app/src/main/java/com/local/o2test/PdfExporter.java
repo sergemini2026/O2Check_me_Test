@@ -527,7 +527,9 @@ public class PdfExporter {
                     HrvSnapshotEntity s = orderedSlices.get(i);
                     if (s == null) continue;
                     if (!s.isPstiPhase()) {
-                        logSnapshots.add(s);
+                        if (!s.isMacroDump()) {
+                            logSnapshots.add(s);
+                        }
                     } else {
                         if (s.isMacroDump()) {
                             if (!processedPstiDumps.contains(s.getDumpIndex())) {
@@ -560,7 +562,7 @@ public class PdfExporter {
                 textPaint.setColor(Color.parseColor("#0F172A"));
                 textPaint.setTextSize(11f);
                 textPaint.setFakeBoldText(true);
-                canvasN.drawText("6. Хронологический лог сессии (Микро-срезы и макро-дампы)", MARGIN, 40, textPaint);
+                canvasN.drawText("6. Хронологический лог сессии (Микро-срезы и тест PSTI)", MARGIN, 40, textPaint);
 
                 canvasN.save();
                 canvasN.translate(MARGIN, 45);
