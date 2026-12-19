@@ -129,6 +129,131 @@ public class PdfExporter {
             double sessionRtRt,
             PdfExportCallback callback
     ) {
+        generateHrvPdfReportInternal(
+                context,
+                profileName,
+                workoutMode,
+                trainingTargetX,
+                startTime,
+                endTime,
+                snapshots,
+                rawRrList,
+                trainingDataPoints,
+                testDataPoints,
+                customDirPath,
+                pstiScore,
+                pstiRmssdRatio,
+                pstiHistory,
+                null,
+                sessionRtRt,
+                Double.NaN,
+                callback
+        );
+    }
+
+    public static void generateHrvPdfReport(
+            Context context,
+            String profileName,
+            String workoutMode,
+            int trainingTargetX,
+            long startTime,
+            long endTime,
+            List<HrvSnapshotEntity> snapshots,
+            List<Integer> rawRrList,
+            List<DataPoint> trainingDataPoints,
+            List<DataPoint> testDataPoints,
+            String customDirPath,
+            double pstiScore,
+            double pstiRmssdRatio,
+            List<Double> pstiHistory,
+            List<Double> rtQlHistory,
+            double sessionRtRt,
+            PdfExportCallback callback
+    ) {
+        generateHrvPdfReportInternal(
+                context,
+                profileName,
+                workoutMode,
+                trainingTargetX,
+                startTime,
+                endTime,
+                snapshots,
+                rawRrList,
+                trainingDataPoints,
+                testDataPoints,
+                customDirPath,
+                pstiScore,
+                pstiRmssdRatio,
+                pstiHistory,
+                rtQlHistory,
+                sessionRtRt,
+                Double.NaN,
+                callback
+        );
+    }
+
+    public static void generateHrvPdfReport(
+            Context context,
+            String profileName,
+            String workoutMode,
+            int trainingTargetX,
+            long startTime,
+            long endTime,
+            List<HrvSnapshotEntity> snapshots,
+            List<Integer> rawRrList,
+            List<DataPoint> trainingDataPoints,
+            List<DataPoint> testDataPoints,
+            String customDirPath,
+            double pstiScore,
+            double pstiRmssdRatio,
+            List<Double> pstiHistory,
+            List<Double> rtQlHistory,
+            double sessionRtRt,
+            double sessionRtQl,
+            PdfExportCallback callback
+    ) {
+        generateHrvPdfReportInternal(
+                context,
+                profileName,
+                workoutMode,
+                trainingTargetX,
+                startTime,
+                endTime,
+                snapshots,
+                rawRrList,
+                trainingDataPoints,
+                testDataPoints,
+                customDirPath,
+                pstiScore,
+                pstiRmssdRatio,
+                pstiHistory,
+                rtQlHistory,
+                sessionRtRt,
+                sessionRtQl,
+                callback
+        );
+    }
+
+    private static void generateHrvPdfReportInternal(
+            Context context,
+            String profileName,
+            String workoutMode,
+            int trainingTargetX,
+            long startTime,
+            long endTime,
+            List<HrvSnapshotEntity> snapshots,
+            List<Integer> rawRrList,
+            List<DataPoint> trainingDataPoints,
+            List<DataPoint> testDataPoints,
+            String customDirPath,
+            double pstiScore,
+            double pstiRmssdRatio,
+            List<Double> pstiHistory,
+            List<Double> rtQlHistory,
+            double sessionRtRt,
+            double sessionRtQl,
+            PdfExportCallback callback
+    ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
         PdfDocument document = new PdfDocument();
         SimpleDateFormat sdf = new SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US);
@@ -229,22 +354,27 @@ public class PdfExporter {
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
             double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
+            String summaryRtQlDisplay = (!Double.isNaN(sessionRtQl) && !Double.isInfinite(sessionRtQl))
+                    ? String.format(Locale.US, "%.2f", Math.max(0.0, sessionRtQl))
+                    : "--";
             String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
+
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
-            drawMetricRow(canvas1, 99, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (0 - 100%)");
-            drawMetricRow(canvas1, 112, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
-            drawMetricRow(canvas1, 125, "Индекс Баевского (SI):", String.format(Locale.US, "%.1f у.е.", avgSi), "Индекс напряжения регуляторных систем");
-            drawMetricRow(canvas1, 138, "Энтропия (SampEn):", String.format(Locale.US, "%.2f", avgSampEn), "Хаотичность и сложность регуляции");
-            drawMetricRow(canvas1, 151, "DFA alpha1:", String.format(Locale.US, "%.2f", avgDfa), "Фрактальная корреляция (самоподобие)");
-            drawMetricRow(canvas1, 164, "RMSSD (мск):", String.format(Locale.US, "%.1f", avgRmssd), "Норма: 20-100 (Вагусный тонус)");
-            drawMetricRow(canvas1, 177, "SDNN (мск):", String.format(Locale.US, "%.1f", avgSdnn), "Общая вариабельность ритма");
-            drawMetricRow(canvas1, 190, "LF/HF (средний):", String.format(Locale.US, "%.2f", avgLfHf), "Баланс симпатической и вагусной активности");
-            drawMetricRow(canvas1, 203, "Общая мощность (TP):", String.format(Locale.US, "%.0f ms²", avgTp), "Суммарный вегетативный резерв");
+            drawMetricRow(canvas1, 99, "RtQl:", summaryRtQlDisplay, "Качество удержания (среднее переходов на дамп за сессию)");
+            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (0 - 100%)");
+            drawMetricRow(canvas1, 125, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
+            drawMetricRow(canvas1, 138, "Индекс Баевского (SI):", String.format(Locale.US, "%.1f у.е.", avgSi), "Индекс напряжения регуляторных систем");
+            drawMetricRow(canvas1, 151, "Энтропия (SampEn):", String.format(Locale.US, "%.2f", avgSampEn), "Хаотичность и сложность регуляции");
+            drawMetricRow(canvas1, 164, "DFA alpha1:", String.format(Locale.US, "%.2f", avgDfa), "Фрактальная корреляция (самоподобие)");
+            drawMetricRow(canvas1, 177, "RMSSD (мск):", String.format(Locale.US, "%.1f", avgRmssd), "Норма: 20-100 (Вагусный тонус)");
+            drawMetricRow(canvas1, 190, "SDNN (мск):", String.format(Locale.US, "%.1f", avgSdnn), "Общая вариабельность ритма");
+            drawMetricRow(canvas1, 203, "LF/HF (средний):", String.format(Locale.US, "%.2f", avgLfHf), "Баланс симпатической и вагусной активности");
+            drawMetricRow(canvas1, 216, "Общая мощность (TP):", String.format(Locale.US, "%.0f ms²", avgTp), "Суммарный вегетативный резерв");
 
             textPaint.setTextSize(11f);
             textPaint.setFakeBoldText(true);
             textPaint.setColor(Color.parseColor("#0F172A"));
-            canvas1.drawText("2. Клиническое заключение и статус", MARGIN, 218, textPaint);
+            canvas1.drawText("2. Клиническое заключение и статус", MARGIN, 231, textPaint);
 
             String statusTitle, statusDesc;
             int statusColor;
@@ -281,10 +411,10 @@ public class PdfExporter {
             }
 
             fillPaint.setColor(Color.parseColor("#F8FAFC"));
-            canvas1.drawRect(MARGIN, 224, PAGE_WIDTH - MARGIN, 268, fillPaint);
+            canvas1.drawRect(MARGIN, 237, PAGE_WIDTH - MARGIN, 281, fillPaint);
             strokePaint.setColor(statusColor);
             strokePaint.setStrokeWidth(1f);
-            canvas1.drawRect(MARGIN, 224, PAGE_WIDTH - MARGIN, 268, strokePaint);
+            canvas1.drawRect(MARGIN, 237, PAGE_WIDTH - MARGIN, 281, strokePaint);
 
             TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             titlePaint.setTextSize(10f);
@@ -296,30 +426,30 @@ public class PdfExporter {
             descPaint.setColor(Color.parseColor("#1E293B"));
 
             canvas1.save();
-            canvas1.translate(MARGIN + 10, 228);
+            canvas1.translate(MARGIN + 10, 241);
             StaticLayout.Builder.obtain(statusTitle, 0, statusTitle.length(), titlePaint, PAGE_WIDTH - 2 * MARGIN - 20)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvas1);
             canvas1.restore();
 
             canvas1.save();
-            canvas1.translate(MARGIN + 10, 242);
+            canvas1.translate(MARGIN + 10, 255);
             StaticLayout.Builder.obtain(statusDesc, 0, statusDesc.length(), descPaint, PAGE_WIDTH - 2 * MARGIN - 20)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvas1);
             canvas1.restore();
 
-            drawHistogram(canvas1, rawRrList, MARGIN, 276, PAGE_WIDTH - 2 * MARGIN, 58, Color.parseColor("#DC2626"), "Гистограмма RR-интервалов (мс) — распределение ритма");
+            drawHistogram(canvas1, rawRrList, MARGIN, 289, PAGE_WIDTH - 2 * MARGIN, 58, Color.parseColor("#DC2626"), "Гистограмма RR-интервалов (мс) — распределение ритма");
 
             TextPaint histExpPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             histExpPaint.setTextSize(7.5f);
             histExpPaint.setColor(Color.parseColor("#334155"));
             String histLine = "Ширина и форма: Широкое основание («колокол») говорит о высокой вариабельности. Узкий, высокий пик — о ригидности ритма.";
             canvas1.save();
-            canvas1.translate(MARGIN, 337);
+            canvas1.translate(MARGIN, 350);
             StaticLayout.Builder.obtain(histLine, 0, histLine.length(), histExpPaint, PAGE_WIDTH - 2 * MARGIN)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvas1);
             canvas1.restore();
 
-            int currentY = 358;
+            int currentY = 371;
             if (currentY + 25 > PAGE_HEIGHT - MARGIN) {
                 document.finishPage(page1);
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
@@ -363,6 +493,50 @@ public class PdfExporter {
                     }
 
                     drawPstiGridRow(canvas1, subHistory, MARGIN, currentY, PAGE_WIDTH - 2 * MARGIN, 75, title);
+                    currentY += 90;
+                }
+            }
+
+            if (currentY + 30 > PAGE_HEIGHT - MARGIN) {
+                document.finishPage(page1);
+                PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
+                page1 = document.startPage(pageInfoN);
+                canvas1 = page1.getCanvas();
+                canvas1.drawColor(Color.WHITE);
+                currentY = 45;
+            }
+
+            textPaint.setColor(Color.parseColor("#0F172A"));
+            textPaint.setTextSize(10.5f);
+            textPaint.setFakeBoldText(true);
+            canvas1.drawText("Динамика RtQl по сессиям (среднее переходов на 1 дамп)", MARGIN, currentY, textPaint);
+            currentY += 16;
+
+            if (rtQlHistory == null || rtQlHistory.isEmpty()) {
+                textPaint.setTextSize(9.0f);
+                textPaint.setFakeBoldText(false);
+                textPaint.setColor(Color.parseColor("#64748B"));
+                canvas1.drawText("Нет данных RtQl по сессиям для отображения гистограммы.", MARGIN, currentY + 10, textPaint);
+                currentY += 28;
+            } else {
+                int totalRtQl = rtQlHistory.size();
+                int itemsPerRow = 15;
+                int rowsCount = (int) Math.ceil((double) totalRtQl / itemsPerRow);
+                for (int r = 0; r < rowsCount; r++) {
+                    int subStart = r * itemsPerRow;
+                    int subEnd = Math.min(subStart + itemsPerRow, totalRtQl);
+                    List<Double> subRtQl = rtQlHistory.subList(subStart, subEnd);
+                    String title = String.format(Locale.US, "RtQl (ср. переходов/дамп), сессии %d - %d", subStart + 1, subEnd);
+
+                    if (currentY + 75 > PAGE_HEIGHT - MARGIN) {
+                        document.finishPage(page1);
+                        PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
+                        page1 = document.startPage(pageInfoN);
+                        canvas1 = page1.getCanvas();
+                        canvas1.drawColor(Color.WHITE);
+                        currentY = 45;
+                    }
+                    drawRtQlGridRow(canvas1, subRtQl, MARGIN, currentY, PAGE_WIDTH - 2 * MARGIN, 75, title);
                     currentY += 90;
                 }
             }
@@ -893,6 +1067,65 @@ public class PdfExporter {
             canvas.drawRect(x1, y1, x2, y2, fillPaint);
 
             String valStr = String.format(Locale.US, "%.0f", val);
+            float textWidth = valPaint.measureText(valStr);
+            float columnCenterX = x1 + (x2 - x1) / 2f;
+            canvas.drawText(valStr, columnCenterX - (textWidth / 2f), top + height - 3, valPaint);
+        }
+    }
+
+    private static void drawRtQlGridRow(Canvas canvas, List<Double> history, int left, int top, int width, int height, String title) {
+        Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fillPaint.setStyle(Paint.Style.FILL);
+
+        Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        strokePaint.setStyle(Paint.Style.STROKE);
+
+        fillPaint.setColor(Color.parseColor("#F8FAFC"));
+        canvas.drawRect(left, top, left + width, top + height, fillPaint);
+
+        strokePaint.setColor(Color.parseColor("#CBD5E1"));
+        strokePaint.setStrokeWidth(1f);
+        canvas.drawRect(left, top, left + width, top + height, strokePaint);
+
+        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        textPaint.setColor(Color.parseColor("#0F172A"));
+        textPaint.setTextSize(8.5f);
+        textPaint.setFakeBoldText(true);
+        canvas.drawText(title, left + 8, top + 12, textPaint);
+
+        if (history == null || history.isEmpty()) return;
+
+        int plotLeft = left + 12;
+        int plotTop = top + 18;
+        int plotWidth = width - 24;
+        int plotHeight = height - 32;
+
+        double maxVal = 1.0;
+        for (Double v : history) {
+            if (v != null && !Double.isNaN(v) && !Double.isInfinite(v) && v > maxVal) {
+                maxVal = v;
+            }
+        }
+
+        float barW = (float) plotWidth / 15f;
+        Paint valPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        valPaint.setTextSize(6.5f);
+        valPaint.setColor(Color.parseColor("#334155"));
+
+        for (int i = 0; i < history.size(); i++) {
+            Double raw = history.get(i);
+            double val = (raw == null || Double.isNaN(raw) || Double.isInfinite(raw) || raw < 0.0) ? 0.0 : raw;
+            float barH = (float) Math.min(plotHeight, (val / maxVal) * plotHeight);
+
+            fillPaint.setColor(Color.parseColor("#0284C7"));
+            float x1 = plotLeft + i * barW + 2;
+            float x2 = plotLeft + (i + 1) * barW - 2;
+            float y1 = plotTop + plotHeight - barH;
+            float y2 = plotTop + plotHeight;
+
+            canvas.drawRect(x1, y1, x2, y2, fillPaint);
+
+            String valStr = String.format(Locale.US, "%.2f", val);
             float textWidth = valPaint.measureText(valStr);
             float columnCenterX = x1 + (x2 - x1) / 2f;
             canvas.drawText(valStr, columnCenterX - (textWidth / 2f), top + height - 3, valPaint);
