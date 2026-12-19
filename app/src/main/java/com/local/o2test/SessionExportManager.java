@@ -357,30 +357,36 @@ public class SessionExportManager {
                 List<SessionEntity> profileSessions = db.sessionDao().getSessionsByProfileSync(activeProfileId);
                 int calculatedSessionNumber = profileSessions.size();
 
+                double persistedRtQlValue = finalRtQl;
+                for (SessionEntity storedSession : profileSessions) {
+                    if (storedSession != null && storedSession.getId() == sessionId) {
+                        double dbRtQl = storedSession.getRtQl();
+                        if (!Double.isNaN(dbRtQl) && !Double.isInfinite(dbRtQl)) {
+                            persistedRtQlValue = Math.max(0.0, dbRtQl);
+                        }
+                        break;
+                    }
+                }
+                final double persistedSessionRtQl = persistedRtQlValue;
+
                 if (callback != null) {
                     callback.onLog("Сессия #" + calculatedSessionNumber + " зарегистрирована в БД. Индекс PSTI: " +
                             String.format(Locale.US, "%.1f%%", lastPstiScore) + String.format(Locale.US, " [Дампов в БД: %d]", dumpSnapshotsCount));
                 }
 
                 List<Double> pstiHistory = new ArrayList<>();
+                List<Double> rtQlHistory = new ArrayList<>();
                 for (int i = profileSessions.size() - 1; i >= 0; i--) {
-                    pstiHistory.add(profileSessions.get(i).getPstiScore());
+                    SessionEntity histSession = profileSessions.get(i);
+                    pstiHistory.add(histSession.getPstiScore());
+                    double histRtQl = histSession.getRtQl();
+                    rtQlHistory.add((!Double.isNaN(histRtQl) && !Double.isInfinite(histRtQl))
+                            ? Math.max(0.0, histRtQl)
+                            : 0.0);
                 }
                 if (pstiHistory.isEmpty() || pstiHistory.get(pstiHistory.size() - 1) != lastPstiScore) {
                     pstiHistory.add(lastPstiScore);
-                }
-
-                // Готовый хронологический список средних RtQl (на 1 дамп) для гистограммы блока 3 (до 10 последних сессий)
-                final int maxRtQlBars = 10;
-                final List<Double> rtQlHistory = new ArrayList<>();
-                int rtQlLimit = Math.min(maxRtQlBars, profileSessions.size());
-                for (int i = rtQlLimit - 1; i >= 0; i--) {
-                    SessionEntity s = profileSessions.get(i);
-                    double val = (s != null) ? s.getRtQl() : 0.0;
-                    if (Double.isNaN(val) || Double.isInfinite(val) || val < 0.0) {
-                        val = 0.0;
-                    }
-                    rtQlHistory.add(val);
+                    rtQlHistory.add(persistedSessionRtQl);
                 }
 
                 android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
@@ -402,6 +408,7 @@ public class SessionExportManager {
                         pstiHistory,
                         rtQlHistory,
                         finalRtRt,
+                        persistedSessionRtQl,
                         new PdfExporter.PdfExportCallback() {
                             @Override
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
