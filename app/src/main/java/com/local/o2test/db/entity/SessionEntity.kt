@@ -38,5 +38,6 @@ data class SessionEntity @JvmOverloads constructor(
     val cycleLfHfValues: String = "",    // Массив значений LF/HF по тестовым окнам (через запятую)
     val rtRt: Double = 0.0,              // Retention Rate (% микросрезов с |ema| >= 0.05)
     val avgEma: Double = 0.0,            // Сводная средняя EMA за сессию
-    val retentionSign: String = ""       // Знак преобладающего сдвига ("+" / "-" / "")
+    val retentionSign: String = "",      // Знак преобладающего сдвига ("+" / "-" / "")
+    val rtQl: Double = 0.0               // Индекс качества удержания/переходов RtQl
 )
