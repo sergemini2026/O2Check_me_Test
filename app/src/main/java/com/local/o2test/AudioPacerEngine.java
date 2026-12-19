@@ -21,6 +21,11 @@ public class AudioPacerEngine {
     private static final int PHASE_ALIGN_RAMP_SAMPLES = 2400; // 50 мс при 48000 Гц для бескликовой фазовой привязки
     private static final double TWO_PI = 2.0 * Math.PI;
 
+    // Вариант А: сетка 53-EDO для медленного дрейфа несущей (около ±22.64 цента) при сохранении 7.83 Гц
+    private static final double EDO53_BASE_FREQ = 150.0;
+    private static final int EDO53_STEPS_PER_OCTAVE = 53;
+    private static final int EDO53_MAX_STEP_OFFSET = 1;
+
     private AudioTrack audioTrack;
     private volatile boolean isRunning = false;
     private volatile boolean isPrepared = false;
@@ -98,6 +103,14 @@ public class AudioPacerEngine {
             wrapped += TWO_PI;
         }
         return wrapped - Math.PI;
+    }
+
+    /**
+     * Расчёт несущей частоты в сетке 53-EDO с ограничением смещения по шагам.
+     */
+    private static double computeEdo53CarrierFreq(int stepOffset) {
+        int clamped = Math.max(-EDO53_MAX_STEP_OFFSET, Math.min(EDO53_MAX_STEP_OFFSET, stepOffset));
+        return EDO53_BASE_FREQ * Math.pow(2.0, (double) clamped / EDO53_STEPS_PER_OCTAVE);
     }
 
     /**
@@ -213,8 +226,10 @@ public class AudioPacerEngine {
             short[] outBuffer = new short[finalBufferSize / 2];
             int pcmIndex = 0;
 
-            double baseFreq = 150.0;
             double binauralDelta = 7.83;
+            int edo53Step = 0;
+            int edo53Dir = 1; // +1 при подъёме к +1, -1 при возврате/спуске к -1
+            double activeBaseFreq = computeEdo53CarrierFreq(edo53Step);
             double phaseLeft = 0.0;
             double phaseRight = 0.0;
 
@@ -251,6 +266,14 @@ public class AudioPacerEngine {
                     boolean wrappedForward = (deltaPhase < -0.5f);
                     boolean jumpedBackward = (deltaPhase > 0.5f);
                     if (wrappedForward || jumpedBackward) {
+                        if (edo53Step >= EDO53_MAX_STEP_OFFSET) {
+                            edo53Dir = -1;
+                        } else if (edo53Step <= -EDO53_MAX_STEP_OFFSET) {
+                            edo53Dir = 1;
+                        }
+                        edo53Step += edo53Dir;
+                        activeBaseFreq = computeEdo53CarrierFreq(edo53Step);
+
                         double errLeft = wrapAngleSigned(-phaseLeft);
                         double errRight = wrapAngleSigned(-phaseRight);
                         alignSamplesRemaining = PHASE_ALIGN_RAMP_SAMPLES;
@@ -285,8 +308,8 @@ public class AudioPacerEngine {
                     short modAmbientL = (short) (ambientL * volumeEnvelope);
                     short modAmbientR = (short) (ambientR * volumeEnvelope);
 
-                    double stepLeft = TWO_PI * baseFreq / SAMPLE_RATE;
-                    double stepRight = TWO_PI * (baseFreq + binauralDelta) / SAMPLE_RATE;
+                    double stepLeft = TWO_PI * activeBaseFreq / SAMPLE_RATE;
+                    double stepRight = TWO_PI * (activeBaseFreq + binauralDelta) / SAMPLE_RATE;
 
                     if (alignSamplesRemaining > 0) {
                         stepLeft += alignStepLeft;
