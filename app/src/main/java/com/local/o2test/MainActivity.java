@@ -554,11 +554,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private void captureSessionEndSummary() {
         syncCycleMetricsFromService();
         double avgEma = (isBound && hrvService != null) ? hrvService.getCurrentSessionAvgEma() : 0.0;
+        double rtQlSummary = (isBound && hrvService != null) ? hrvService.getCurrentSessionRtQl() : 0.0;
         String rtRtSummaryStr = (!Double.isNaN(lastRtRtNumeric) && !Double.isInfinite(lastRtRtNumeric))
                 ? String.format(Locale.US, "%.2f", lastRtRtNumeric)
                 : "--";
         lastSessionSummaryText = String.format(Locale.US,
-                "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
+                "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | RtQl: %.2f | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
                 activeProfileName,
                 currentWorkoutMode,
                 sessionDumpCount,
@@ -568,6 +569,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 cachedTp,
                 cachedCtPair,
                 rtRtSummaryStr,
+                rtQlSummary,
                 avgEma,
                 formatIaForHrvLine(cachedIa),
                 lastPstiScore
@@ -983,6 +985,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                         "[Дамп ГОТОВ 100%%] %s (#%d) | HR: %d bpm | RMSSD: %.1f ms | pNN50: %.1f%% | LF/HF: %s | TP: %.0f ms²",
                         blockInfo, currentDumpIndex, avgHr, hrv != null ? hrv.rmssd : 0.0, hrv != null ? hrv.pnn50 : 0.0, dumpLfHfStr, hrv != null ? hrv.totalPower : 0.0);
                 onLog(logMsg);
+
+                if (isBound && hrvService != null) {
+                    onLog(String.format(Locale.US,
+                            "[RtQl] Текущий индекс: %.2f (тренировочных дампов: %d, переходов в сегменте: %d)",
+                            hrvService.getCurrentSessionRtQl(),
+                            hrvService.getTrainingMacroDumpCount(),
+                            hrvService.getCurrentSegmentRtQlTransitions()));
+                }
 
                 sessionDumpCount++;
                 completedCyclesInCurrentDump = 0;
@@ -1449,31 +1459,48 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         return "Профиль: " + profileLabel + " | " + statusBody;
     }
 
+    private String buildRtQlStatusSuffix() {
+        if (!isBound || hrvService == null) {
+            return "";
+        }
+        int trainDumps = hrvService.getTrainingMacroDumpCount();
+        if (trainDumps <= 0 && !isRecording) {
+            return "";
+        }
+        double rtQl = hrvService.getCurrentSessionRtQl();
+        if (Double.isNaN(rtQl) || Double.isInfinite(rtQl)) {
+            return "";
+        }
+        return String.format(Locale.US, " RtQl [%.2f]", rtQl);
+    }
+
     private void updateRightPanelStatus() {
         if (ui.tvStatusValue == null) return;
         boolean isPostiActive = isBound && hrvService != null && hrvService.isPostiTraceActive();
         boolean isWithoutModActive = isBound && hrvService != null && hrvService.isWithoutModulationMode();
 
         String pstiSuffix = (lastPstiScore > 0.0) ? String.format(Locale.US, " PSTI [%.1f%%]", lastPstiScore) : "";
+        String rtQlSuffix = buildRtQlStatusSuffix();
+        String metricsSuffix = pstiSuffix + rtQlSuffix;
 
         String statusBody;
         if (!isRecording) {
             if (!isTrainingSelected) {
-                statusBody = "Статус: Выберите тренировку" + pstiSuffix;
+                statusBody = "Статус: Выберите тренировку" + metricsSuffix;
             } else {
-                statusBody = "Статус: Готов " + currentWorkoutMode + pstiSuffix;
+                statusBody = "Статус: Готов " + currentWorkoutMode + metricsSuffix;
             }
         } else {
             if (isPostiActive) {
-                statusBody = String.format(Locale.US, "Статус: Замер следа (PSTI)%s", pstiSuffix);
+                statusBody = String.format(Locale.US, "Статус: Замер следа (PSTI)%s", metricsSuffix);
             } else if (isTrainingModeActive) {
                 int totalBlocks = trainingTargetX;
                 int nextBlockNum = Math.min(totalBlocks, Math.max(1, currentBlockNumber));
                 String blockInfo = String.format(Locale.US, "Блок %d/%d", nextBlockNum, totalBlocks);
                 String modSuffix = isWithoutModActive ? " (Без модуляции)" : "";
-                statusBody = String.format(Locale.US, "Статус: %s - %s%s%s", currentWorkoutMode, blockInfo, modSuffix, pstiSuffix);
+                statusBody = String.format(Locale.US, "Статус: %s - %s%s%s", currentWorkoutMode, blockInfo, modSuffix, metricsSuffix);
             } else {
-                statusBody = "Статус: Пранаяма" + pstiSuffix;
+                statusBody = "Статус: Пранаяма" + metricsSuffix;
             }
         }
         ui.tvStatusValue.setText(formatStatusWithProfile(statusBody));
