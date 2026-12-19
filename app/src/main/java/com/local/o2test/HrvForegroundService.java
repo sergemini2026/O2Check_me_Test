@@ -149,6 +149,9 @@ public class HrvForegroundService extends Service {
     private int rtQlSegmentTransitions = 0;      // сумма переходов в текущем тренировочном сегменте (между PSTI)
     private int rtQlSessionTotalTransitions = 0; // сумма переходов за все завершённые сегменты + текущий
     private volatile int trainingMacroDumpCount = 0; // фактическое число завершённых тренировочных макро-дампов
+    private volatile int currentTrainingMicroSliceCount = 0; // 0..5 в текущем незавершённом тренировочном дампе
+    private volatile double finalizedTrainingDumps = 0.0;     // фиксируется в stopSessionRecording()
+    private volatile boolean sessionRtQlFinalized = false;
 
     // --- МАКРО-СЛОЙ И СЧЕТЧИКИ ИНДЕКСОВ ---
     private static final int TARGET_MACRO_RR_COUNT = 300;
@@ -467,6 +470,9 @@ public class HrvForegroundService extends Service {
         rtQlSegmentTransitions = 0;
         rtQlSessionTotalTransitions = 0;
         trainingMacroDumpCount = 0;
+        currentTrainingMicroSliceCount = 0;
+        finalizedTrainingDumps = 0.0;
+        sessionRtQlFinalized = false;
     }
 
     /**
@@ -478,11 +484,14 @@ public class HrvForegroundService extends Service {
     }
 
     /**
-     * Итоговый RtQl за сессию: сумма переходов / количество тренировочных макро-дампов.
+     * Итоговый RtQl за сессию: сумма переходов / количество тренировочных дампов (с дробным хвостом микросрезов).
      */
     public double getCurrentSessionRtQl() {
         int totalTransitions = rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions();
-        return trainingMacroDumpCount > 0 ? ((double) totalTransitions / (double) trainingMacroDumpCount) : 0.0;
+        double denom = sessionRtQlFinalized
+                ? finalizedTrainingDumps
+                : (trainingMacroDumpCount + (Math.min(currentTrainingMicroSliceCount, 5) / 6.0));
+        return denom > 0.0 ? ((double) totalTransitions / denom) : 0.0;
     }
 
     public int getTrainingMacroDumpCount() {
@@ -969,6 +978,7 @@ public class HrvForegroundService extends Service {
         }
         if (active) {
             closeRtQlRunIfNeeded();
+            currentTrainingMicroSliceCount = 0;
             stopAudioAndClock();
         } else if (isRecording && !isPostiTraceActive) {
             restartAudioAndClockFromCurrentState();
@@ -1335,6 +1345,9 @@ public class HrvForegroundService extends Service {
         closeRtQlRunIfNeeded();
         rtQlSessionTotalTransitions += rtQlSegmentTransitions;
         rtQlSegmentTransitions = 0;
+        finalizedTrainingDumps = trainingMacroDumpCount + (Math.min(currentTrainingMicroSliceCount, 5) / 6.0);
+        sessionRtQlFinalized = true;
+        currentTrainingMicroSliceCount = 0;
 
         isRecording = false;
         calibrationCompleted = false;
@@ -1394,6 +1407,7 @@ public class HrvForegroundService extends Service {
         closeRtQlRunIfNeeded();
         rtQlSessionTotalTransitions += rtQlSegmentTransitions;
         rtQlSegmentTransitions = 0;
+        currentTrainingMicroSliceCount = 0;
 
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
@@ -1637,10 +1651,6 @@ public class HrvForegroundService extends Service {
             if (metrics != null && metrics.isValid) {
                 boolean wasPstiPhase = isPstiPhaseActive();
 
-                if (!wasPstiPhase) {
-                    trainingMacroDumpCount++;
-                }
-
                 // Номер завершённого тренировочного блока в диапазоне 1..trainingTargetX; для фазы PSTI фиксируем 1
                 int completedBlockNumber = wasPstiPhase
                         ? 1
@@ -1649,6 +1659,11 @@ public class HrvForegroundService extends Service {
                 boolean isTrainingCycleComplete = (!wasPstiPhase && completedBlockNumber >= trainingTargetX);
                 boolean snapshotWithoutModulation = withoutModulationMode;
                 String snapshotBreathRatio = resolveSnapshotBreathRatio(wasPstiPhase);
+
+                if (!wasPstiPhase && !snapshotWithoutModulation) {
+                    trainingMacroDumpCount++;
+                }
+                currentTrainingMicroSliceCount = 0;
 
                 float macroPhase = getServiceContourPhase();
                 float currentModulationSec = currentModulationPeriodMs / 1000.0f;
@@ -1888,6 +1903,10 @@ public class HrvForegroundService extends Service {
                 double trendDelta = 0.0;
 
                 if (modulationEnabled) {
+                    if (!isPostiTraceActive && !withoutModulationMode) {
+                        currentTrainingMicroSliceCount = Math.min(5, currentTrainingMicroSliceCount + 1);
+                    }
+
                     nExp = HrvCalculator.calculateExpectedCycles(windowDurationMs, currentModulationPeriodMs);
                     nFact = HrvCalculator.calculateFactCyclesFromPhase(startContourPhase, endContourPhase, fullCyclesInSlice);
                     cycleIaPct = HrvCalculator.calculateCycleAttractorIndexPercent(nFact, nExp);
