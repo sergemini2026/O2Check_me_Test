@@ -370,6 +370,19 @@ public class SessionExportManager {
                     pstiHistory.add(lastPstiScore);
                 }
 
+                // Готовый хронологический список средних RtQl (на 1 дамп) для гистограммы блока 3 (до 10 последних сессий)
+                final int maxRtQlBars = 10;
+                final List<Double> rtQlHistory = new ArrayList<>();
+                int rtQlLimit = Math.min(maxRtQlBars, profileSessions.size());
+                for (int i = rtQlLimit - 1; i >= 0; i--) {
+                    SessionEntity s = profileSessions.get(i);
+                    double val = (s != null) ? s.getRtQl() : 0.0;
+                    if (Double.isNaN(val) || Double.isInfinite(val) || val < 0.0) {
+                        val = 0.0;
+                    }
+                    rtQlHistory.add(val);
+                }
+
                 android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
 
                 mainHandler.post(() -> PdfExporter.generateHrvPdfReport(
@@ -387,6 +400,7 @@ public class SessionExportManager {
                         lastPstiScore,
                         lastPstiLfHfRatio,
                         pstiHistory,
+                        rtQlHistory,
                         finalRtRt,
                         new PdfExporter.PdfExportCallback() {
                             @Override
