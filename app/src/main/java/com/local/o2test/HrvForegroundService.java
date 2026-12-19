@@ -143,6 +143,13 @@ public class HrvForegroundService extends Service {
     private final List<Double> currentMacroDumpEmaList = Collections.synchronizedList(new ArrayList<>());
     private final List<Double> sessionEmaSeries = Collections.synchronizedList(new ArrayList<>());
 
+    // Состояние расчёта RtQl (полярные переходы CTp/CTd: +/+ <-> -/-)
+    private int rtQlPrevSign = 0;                // -1: (-/-), +1: (+/+), 0: нет опорной полярности / разрыв
+    private int rtQlCurrentRunLen = 0;           // длина текущей непрерывной серии микросрезов с переходами (>= 2 -> runLen - 1)
+    private int rtQlSegmentTransitions = 0;      // сумма переходов в текущем тренировочном сегменте (между PSTI)
+    private int rtQlSessionTotalTransitions = 0; // сумма переходов за все завершённые сегменты + текущий
+    private volatile int trainingMacroDumpCount = 0; // фактическое число завершённых тренировочных макро-дампов
+
     // --- МАКРО-СЛОЙ И СЧЕТЧИКИ ИНДЕКСОВ ---
     private static final int TARGET_MACRO_RR_COUNT = 300;
     private final List<Integer> macroRrBuffer = Collections.synchronizedList(new ArrayList<>());
@@ -430,6 +437,56 @@ public class HrvForegroundService extends Service {
             }
             return count > 0 ? sum / count : 0.0;
         }
+    }
+
+    private int resolveStrictPolaritySign(double ctp, double ctd) {
+        if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
+            return 0;
+        }
+        if (ctp > 0.0 && ctd > 0.0) return 1;   // +/+
+        if (ctp < 0.0 && ctd < 0.0) return -1;  // -/-
+        return 0;                               // +/- или -/+ или 0
+    }
+
+    private void closeRtQlRunIfNeeded() {
+        if (rtQlCurrentRunLen >= 2) {
+            rtQlSegmentTransitions += (rtQlCurrentRunLen - 1);
+        }
+        rtQlCurrentRunLen = 0;
+        rtQlPrevSign = 0;
+    }
+
+    private void resetRtQlSegment() {
+        closeRtQlRunIfNeeded();
+        rtQlSegmentTransitions = 0;
+    }
+
+    private void resetRtQlSession() {
+        rtQlPrevSign = 0;
+        rtQlCurrentRunLen = 0;
+        rtQlSegmentTransitions = 0;
+        rtQlSessionTotalTransitions = 0;
+        trainingMacroDumpCount = 0;
+    }
+
+    /**
+     * Текущее число переходов за активный сегмент (включая ещё не закрытую серию).
+     */
+    public int getCurrentSegmentRtQlTransitions() {
+        int active = (rtQlCurrentRunLen >= 2) ? (rtQlCurrentRunLen - 1) : 0;
+        return rtQlSegmentTransitions + active;
+    }
+
+    /**
+     * Итоговый RtQl за сессию: сумма переходов / количество тренировочных макро-дампов.
+     */
+    public double getCurrentSessionRtQl() {
+        int totalTransitions = rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions();
+        return trainingMacroDumpCount > 0 ? ((double) totalTransitions / (double) trainingMacroDumpCount) : 0.0;
+    }
+
+    public int getTrainingMacroDumpCount() {
+        return trainingMacroDumpCount;
     }
 
     public void setPresetPattern(int targetX) {
@@ -911,6 +968,7 @@ public class HrvForegroundService extends Service {
             Log.d(TAG, "[WITHOUT_MODULATION] Состояние режима без модуляции в сервисе: " + active);
         }
         if (active) {
+            closeRtQlRunIfNeeded();
             stopAudioAndClock();
         } else if (isRecording && !isPostiTraceActive) {
             restartAudioAndClockFromCurrentState();
@@ -1184,6 +1242,7 @@ public class HrvForegroundService extends Service {
         currentCycleEma = 0.0;
         previousCycleDeviation = 0.0;
         hasPreviousCycleDeviation = false;
+        resetRtQlSession();
         synchronized (currentMacroDumpEmaList) {
             currentMacroDumpEmaList.clear();
         }
@@ -1273,6 +1332,10 @@ public class HrvForegroundService extends Service {
     }
 
     public void stopSessionRecording() {
+        closeRtQlRunIfNeeded();
+        rtQlSessionTotalTransitions += rtQlSegmentTransitions;
+        rtQlSegmentTransitions = 0;
+
         isRecording = false;
         calibrationCompleted = false;
         isPostiTraceActive = false;
@@ -1328,6 +1391,10 @@ public class HrvForegroundService extends Service {
     }
 
     public void startPostiRecording() {
+        closeRtQlRunIfNeeded();
+        rtQlSessionTotalTransitions += rtQlSegmentTransitions;
+        rtQlSegmentTransitions = 0;
+
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
         isPostiTraceActive = true;
@@ -1570,6 +1637,10 @@ public class HrvForegroundService extends Service {
             if (metrics != null && metrics.isValid) {
                 boolean wasPstiPhase = isPstiPhaseActive();
 
+                if (!wasPstiPhase) {
+                    trainingMacroDumpCount++;
+                }
+
                 // Номер завершённого тренировочного блока в диапазоне 1..trainingTargetX; для фазы PSTI фиксируем 1
                 int completedBlockNumber = wasPstiPhase
                         ? 1
@@ -1669,8 +1740,8 @@ public class HrvForegroundService extends Service {
                 }
 
                 if (DEBUG) {
-                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f",
-                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma));
+                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f | RtQl: %.2f",
+                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma, getCurrentSessionRtQl()));
                 }
 
                 if (callback != null) {
@@ -1827,6 +1898,22 @@ public class HrvForegroundService extends Service {
                     previousCycleDeviation = currentDeviation;
                     hasPreviousCycleDeviation = true;
 
+                    int sign = resolveStrictPolaritySign(trendDelta, currentDeviation);
+                    if (sign == 0) {
+                        closeRtQlRunIfNeeded();
+                    } else if (rtQlPrevSign == 0) {
+                        rtQlPrevSign = sign;
+                        rtQlCurrentRunLen = 1;
+                    } else if (sign == -rtQlPrevSign) {
+                        rtQlCurrentRunLen++;
+                        rtQlPrevSign = sign;
+                    } else {
+                        // Знак сохранился (+/+ -> +/+ или -/- -> -/-): закрываем старую серию и начинаем новую с текущей строки
+                        closeRtQlRunIfNeeded();
+                        rtQlPrevSign = sign;
+                        rtQlCurrentRunLen = 1;
+                    }
+
                     currentCycleEma = HrvCalculator.updateCycleEma(
                             currentCycleEma,
                             nFact,
@@ -1841,6 +1928,7 @@ public class HrvForegroundService extends Service {
                         sessionEmaSeries.add(currentCycleEma);
                     }
                 } else {
+                    closeRtQlRunIfNeeded();
                     cycleIaPct = 0.0;
                     currentTrendDelta = 0.0;
                     previousCycleDeviation = 0.0;
@@ -1881,8 +1969,8 @@ public class HrvForegroundService extends Service {
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b, modEnabled=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f",
-                            sliceCounter, dumpCounter, isPostiTraceActive, modulationEnabled, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma));
+                            "[CYCLE_SLICE] #%d (Dump #%d, PSTI=%b, modEnabled=%b) | N_fact=%.3f / N_exp=%.3f | IA=%.1f%% | CTp=%.4f | CTd=%.4f | EMA=%.4f | RtQlSeg=%d",
+                            sliceCounter, dumpCounter, isPostiTraceActive, modulationEnabled, nFact, nExp, cycleIaPct, trendDelta, currentDeviation, currentCycleEma, getCurrentSegmentRtQlTransitions()));
                 }
 
                 if (callback != null) {
