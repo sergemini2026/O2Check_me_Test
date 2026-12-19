@@ -180,14 +180,20 @@ public class SessionExportManager {
         final List<SessionSnapshot> capturedSnapshots;
         final List<Double> serviceEmaSeries;
         final double serviceAvgEma;
+        final double serviceRtQl;
+        final int serviceTrainingMacroDumpCount;
         if (isBound && hrvService != null) {
             capturedSnapshots = hrvService.flushSnapshotBuffer();
             serviceEmaSeries = hrvService.getSessionEmaSeries();
             serviceAvgEma = hrvService.getCurrentSessionAvgEma();
+            serviceRtQl = hrvService.getCurrentSessionRtQl();
+            serviceTrainingMacroDumpCount = hrvService.getTrainingMacroDumpCount();
         } else {
             capturedSnapshots = new ArrayList<>();
             serviceEmaSeries = new ArrayList<>();
             serviceAvgEma = 0.0;
+            serviceRtQl = 0.0;
+            serviceTrainingMacroDumpCount = 0;
         }
 
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
@@ -300,6 +306,17 @@ public class SessionExportManager {
                         : calculateMeanEma(effectiveEmaSeries);
                 String finalRetentionSign = resolveRetentionSign(finalAvgEma);
 
+                // Защита от NaN/Infinity для итогового RtQl перед записью в Room
+                final double finalRtQl = (!Double.isNaN(serviceRtQl) && !Double.isInfinite(serviceRtQl))
+                        ? Math.max(0.0, serviceRtQl)
+                        : 0.0;
+
+                if (DEBUG) {
+                    Log.d(TAG, String.format(Locale.US,
+                            "[EXPORT_MANAGER] Итоговый RtQl: %.2f (тренировочных дампов: %d)",
+                            finalRtQl, serviceTrainingMacroDumpCount));
+                }
+
                 SessionEntity session = new SessionEntity(
                         0L,
                         activeProfileId,
@@ -320,7 +337,8 @@ public class SessionExportManager {
                         cycleLfHfValues,
                         finalRtRt,
                         finalAvgEma,
-                        finalRetentionSign
+                        finalRetentionSign,
+                        finalRtQl
                 );
                 long sessionId = db.sessionDao().insertSessionSync(session);
 
