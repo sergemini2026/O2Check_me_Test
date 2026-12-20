@@ -48,30 +48,23 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
-    // Порог нечувствительности по модулю для CTp и CTd при определении полярности RtQl
-    private static final double CT_POLARITY_DEADBAND = 0.02;
-
-    private static double toInvertedRtRt(double rawRtRt) {
+    private static double toDirectRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
         }
-        double clamped = Math.max(0.0, Math.min(100.0, rawRtRt));
-        return 100.0 - clamped;
+        return Math.max(0.0, Math.min(100.0, rawRtRt));
     }
 
-    private static String formatInvertedRtRt(double rawRtRt) {
-        double invertedValue = toInvertedRtRt(rawRtRt);
-        if (Double.isNaN(invertedValue) || Double.isInfinite(invertedValue)) {
+    private static String formatDirectRtRt(double rawRtRt) {
+        double directValue = toDirectRtRt(rawRtRt);
+        if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
             return "--";
         }
-        return String.format(Locale.US, "%.2f", invertedValue);
+        return String.format(Locale.US, "%.2f", directValue);
     }
 
     private static int resolveCtPolarity(double ctp, double ctd) {
         if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
-            return 0;
-        }
-        if (Math.abs(ctp) < CT_POLARITY_DEADBAND || Math.abs(ctd) < CT_POLARITY_DEADBAND) {
             return 0;
         }
         double ctpRounded = Math.round(ctp * 100.0) / 100.0;
@@ -124,32 +117,12 @@ public class PdfExporter {
         }
         int transitions = 0;
         int prev = 0;
-        int runLen = 0;
         for (int p : polarities) {
-            if (p == 0) {
-                if (runLen >= 2) {
-                    transitions += (runLen - 1);
-                }
-                runLen = 0;
-                prev = 0;
-                continue;
+            if (p == 0) continue;
+            if (prev != 0 && p != prev) {
+                transitions++;
             }
-            if (prev == 0) {
-                prev = p;
-                runLen = 1;
-            } else if (p == -prev) {
-                runLen++;
-                prev = p;
-            } else {
-                if (runLen >= 2) {
-                    transitions += (runLen - 1);
-                }
-                prev = p;
-                runLen = 1;
-            }
-        }
-        if (runLen >= 2) {
-            transitions += (runLen - 1);
+            prev = p;
         }
         return transitions;
     }
@@ -337,8 +310,8 @@ public class PdfExporter {
             }
         }
 
-        // Единый итоговый RtRt сессии в инвертированном виде (100 - value, формат %.2f)
-        final double summaryInvertedRtRt = toInvertedRtRt(sessionRtRt);
+        // Единый итоговый RtRt сессии, переданный из SessionExportManager
+        final double summaryRawRtRtFactPct = toDirectRtRt(sessionRtRt);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -400,11 +373,11 @@ public class PdfExporter {
             String summaryRtQlDisplay = (!Double.isNaN(sessionRtQl) && !Double.isInfinite(sessionRtQl))
                     ? String.format(Locale.US, "%.2f", Math.max(0.0, sessionRtQl))
                     : "--";
-            String summaryRtRtDisplay = formatInvertedRtRt(summaryInvertedRtRt);
+            String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
 
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtQl:", summaryRtQlDisplay, "Качество удержания (среднее переходов на дамп за сессию)");
-            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (100 - value, 0 - 100%)");
+            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (0 - 100%)");
             drawMetricRow(canvas1, 125, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
             drawMetricRow(canvas1, 138, "Индекс Баевского (SI):", String.format(Locale.US, "%.1f у.е.", avgSi), "Индекс напряжения регуляторных систем");
             drawMetricRow(canvas1, 151, "Энтропия (SampEn):", String.format(Locale.US, "%.2f", avgSampEn), "Хаотичность и сложность регуляции");
@@ -505,28 +478,42 @@ public class PdfExporter {
             textPaint.setColor(Color.parseColor("#0F172A"));
             textPaint.setTextSize(11f);
             textPaint.setFakeBoldText(true);
-            canvas1.drawText("3. Динамика индекса PSTI по сессиям", MARGIN, currentY, textPaint);
+            canvas1.drawText("3. Динамика RtQl и PSTI по сессиям", MARGIN, currentY, textPaint);
             currentY += 20;
 
-            if (pstiHistory == null || pstiHistory.isEmpty()) {
+            int pstiCount = (pstiHistory != null) ? pstiHistory.size() : 0;
+            int rtQlCount = (rtQlHistory != null) ? rtQlHistory.size() : 0;
+            int totalSessions = Math.max(pstiCount, rtQlCount);
+
+            if (totalSessions == 0) {
                 textPaint.setTextSize(9.5f);
                 textPaint.setFakeBoldText(false);
                 textPaint.setColor(Color.parseColor("#64748B"));
-                canvas1.drawText("Нет предшествующих сессий для отображения динамики PSTI.", MARGIN, currentY + 10, textPaint);
+                canvas1.drawText("Нет данных RtQl и PSTI по предшествующим сессиям.", MARGIN, currentY + 10, textPaint);
                 currentY += 35;
             } else {
-                int totalPsti = pstiHistory.size();
                 int itemsPerRow = 15;
-                int rowsCount = (int) Math.ceil((double) totalPsti / itemsPerRow);
+                int rowsCount = (int) Math.ceil((double) totalSessions / itemsPerRow);
 
                 for (int r = 0; r < rowsCount; r++) {
                     int subStart = r * itemsPerRow;
-                    int subEnd = Math.min(subStart + itemsPerRow, totalPsti);
-                    List<Double> subHistory = pstiHistory.subList(subStart, subEnd);
+                    int subEnd = Math.min(subStart + itemsPerRow, totalSessions);
 
-                    String title = String.format(Locale.US, "Сессии %d - %d (рост=зеленый, равно=синий, спад=красный)", subStart + 1, subEnd);
+                    List<Double> subRtQl = (rtQlHistory != null && subStart < rtQlHistory.size())
+                            ? rtQlHistory.subList(subStart, Math.min(subEnd, rtQlHistory.size()))
+                            : Collections.emptyList();
+                    List<Double> subPsti = (pstiHistory != null && subStart < pstiHistory.size())
+                            ? pstiHistory.subList(subStart, Math.min(subEnd, pstiHistory.size()))
+                            : Collections.emptyList();
 
-                    if (currentY + 75 > PAGE_HEIGHT - MARGIN) {
+                    String title = String.format(
+                            Locale.US,
+                            "Сессии %d - %d | RtQl (розовый, макс. 5) | PSTI (рост=зел, равно=син, спад=кр)",
+                            subStart + 1,
+                            subEnd
+                    );
+
+                    if (currentY + 82 > PAGE_HEIGHT - MARGIN) {
                         document.finishPage(page1);
                         PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
                         page1 = document.startPage(pageInfoN);
@@ -535,52 +522,19 @@ public class PdfExporter {
                         currentY = 45;
                     }
 
-                    drawPstiGridRow(canvas1, subHistory, MARGIN, currentY, PAGE_WIDTH - 2 * MARGIN, 75, title);
-                    currentY += 90;
-                }
-            }
-
-            if (currentY + 30 > PAGE_HEIGHT - MARGIN) {
-                document.finishPage(page1);
-                PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
-                page1 = document.startPage(pageInfoN);
-                canvas1 = page1.getCanvas();
-                canvas1.drawColor(Color.WHITE);
-                currentY = 45;
-            }
-
-            textPaint.setColor(Color.parseColor("#0F172A"));
-            textPaint.setTextSize(10.5f);
-            textPaint.setFakeBoldText(true);
-            canvas1.drawText("Динамика RtQl по сессиям (среднее переходов на 1 дамп)", MARGIN, currentY, textPaint);
-            currentY += 16;
-
-            if (rtQlHistory == null || rtQlHistory.isEmpty()) {
-                textPaint.setTextSize(9.0f);
-                textPaint.setFakeBoldText(false);
-                textPaint.setColor(Color.parseColor("#64748B"));
-                canvas1.drawText("Нет данных RtQl по сессиям для отображения гистограммы.", MARGIN, currentY + 10, textPaint);
-                currentY += 28;
-            } else {
-                int totalRtQl = rtQlHistory.size();
-                int itemsPerRow = 15;
-                int rowsCount = (int) Math.ceil((double) totalRtQl / itemsPerRow);
-                for (int r = 0; r < rowsCount; r++) {
-                    int subStart = r * itemsPerRow;
-                    int subEnd = Math.min(subStart + itemsPerRow, totalRtQl);
-                    List<Double> subRtQl = rtQlHistory.subList(subStart, subEnd);
-                    String title = String.format(Locale.US, "RtQl (ср. переходов/дамп), сессии %d - %d", subStart + 1, subEnd);
-
-                    if (currentY + 75 > PAGE_HEIGHT - MARGIN) {
-                        document.finishPage(page1);
-                        PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
-                        page1 = document.startPage(pageInfoN);
-                        canvas1 = page1.getCanvas();
-                        canvas1.drawColor(Color.WHITE);
-                        currentY = 45;
-                    }
-                    drawRtQlGridRow(canvas1, subRtQl, MARGIN, currentY, PAGE_WIDTH - 2 * MARGIN, 75, title);
-                    currentY += 90;
+                    drawRtQlPstiPairedGridRow(
+                            canvas1,
+                            subRtQl,
+                            subPsti,
+                            pstiHistory,
+                            subStart,
+                            MARGIN,
+                            currentY,
+                            PAGE_WIDTH - 2 * MARGIN,
+                            80,
+                            title
+                    );
+                    currentY += 94;
                 }
             }
 
@@ -960,7 +914,7 @@ public class PdfExporter {
                                     cumulativeEmaSeries,
                                     HrvCalculator.DEFAULT_RETENTION_THRESHOLD
                             );
-                            rtRtText = formatInvertedRtRt(rawRtRt);
+                            rtRtText = formatDirectRtRt(rawRtRt);
                         }
                     }
 
@@ -1087,7 +1041,18 @@ public class PdfExporter {
         canvas.drawText(desc, MARGIN + 260, y, rowPaint);
     }
 
-    private static void drawPstiGridRow(Canvas canvas, List<Double> history, int left, int top, int width, int height, String title) {
+    private static void drawRtQlPstiPairedGridRow(
+            Canvas canvas,
+            List<Double> subRtQl,
+            List<Double> subPsti,
+            List<Double> fullPstiHistory,
+            int globalStartIndex,
+            int left,
+            int top,
+            int width,
+            int height,
+            String title
+    ) {
         Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         fillPaint.setStyle(Paint.Style.FILL);
 
@@ -1103,114 +1068,84 @@ public class PdfExporter {
 
         Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         textPaint.setColor(Color.parseColor("#0F172A"));
-        textPaint.setTextSize(8.5f);
+        textPaint.setTextSize(8.0f);
         textPaint.setFakeBoldText(true);
         canvas.drawText(title, left + 8, top + 12, textPaint);
 
-        if (history == null || history.isEmpty()) return;
+        int count = Math.max(
+                subRtQl != null ? subRtQl.size() : 0,
+                subPsti != null ? subPsti.size() : 0
+        );
+        if (count == 0) return;
 
-        int plotLeft = left + 12;
+        // 1 макро-дамп = 300 RR = 6 микросрезов по 50 RR -> максимум 5 переходов полярности
+        final double RTQL_MAX_TRANSITIONS_PER_DUMP = 5.0;
+        final double PSTI_MAX_VAL = 100.0;
+
+        int plotLeft = left + 10;
         int plotTop = top + 18;
-        int plotWidth = width - 24;
-        int plotHeight = height - 32;
+        int plotWidth = width - 20;
+        int plotHeight = height - 34;
 
-        int count = history.size();
-        float barW = (float) plotWidth / 15f;
-        double maxVal = 100.0;
+        float slotW = (float) plotWidth / 15f;
+        float gapOuter = 2.0f;
+        float gapInner = 1.0f;
 
         Paint valPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        valPaint.setTextSize(6.5f);
+        valPaint.setTextSize(5.8f);
         valPaint.setColor(Color.parseColor("#334155"));
 
         for (int i = 0; i < count; i++) {
-            double val = history.get(i);
-            float barH = (float) Math.min(plotHeight, (val / maxVal) * plotHeight);
+            float slotLeft = plotLeft + i * slotW + gapOuter;
+            float slotRight = plotLeft + (i + 1) * slotW - gapOuter;
+            float barW = Math.max(1.5f, (slotRight - slotLeft - gapInner) / 2.0f);
+            float baseY = plotTop + plotHeight;
 
-            int barColor;
-            if (i == 0) {
-                barColor = Color.parseColor("#0284C7");
+            // Левый столбец: RtQl (розовый, шкала 0..5 -> 1.0 = 20%, 2.0 = 40%, ..., 5.0 = 100%)
+            Double rtRaw = (subRtQl != null && i < subRtQl.size()) ? subRtQl.get(i) : null;
+            double rtVal = (rtRaw == null || Double.isNaN(rtRaw) || Double.isInfinite(rtRaw))
+                    ? 0.0
+                    : Math.max(0.0, Math.min(RTQL_MAX_TRANSITIONS_PER_DUMP, rtRaw));
+            float rtH = (float) ((rtVal / RTQL_MAX_TRANSITIONS_PER_DUMP) * plotHeight);
+            float rtLeft = slotLeft;
+            float rtRight = rtLeft + barW;
+
+            fillPaint.setColor(Color.parseColor("#EC4899"));
+            canvas.drawRect(rtLeft, baseY - rtH, rtRight, baseY, fillPaint);
+
+            // Правый столбец: PSTI (шкала 0..100, исходная цветовая логика роста/равенства/спада)
+            Double pstiRaw = (subPsti != null && i < subPsti.size()) ? subPsti.get(i) : null;
+            double pstiVal = (pstiRaw == null || Double.isNaN(pstiRaw) || Double.isInfinite(pstiRaw))
+                    ? 0.0
+                    : Math.max(0.0, Math.min(PSTI_MAX_VAL, pstiRaw));
+            float pstiH = (float) ((pstiVal / PSTI_MAX_VAL) * plotHeight);
+            float pstiLeft = rtRight + gapInner;
+            float pstiRight = Math.min(slotRight, pstiLeft + barW);
+
+            int globalIdx = globalStartIndex + i;
+            int pstiColor;
+            if (globalIdx <= 0 || fullPstiHistory == null || globalIdx >= fullPstiHistory.size()) {
+                pstiColor = Color.parseColor("#0284C7");
             } else {
-                double prevVal = history.get(i - 1);
-                if (val > prevVal) {
-                    barColor = Color.parseColor("#047857");
-                } else if (val == prevVal) {
-                    barColor = Color.parseColor("#0284C7");
+                double prevVal = fullPstiHistory.get(globalIdx - 1);
+                if (pstiVal > prevVal) {
+                    pstiColor = Color.parseColor("#047857");
+                } else if (pstiVal == prevVal) {
+                    pstiColor = Color.parseColor("#0284C7");
                 } else {
-                    barColor = Color.parseColor("#DC2626");
+                    pstiColor = Color.parseColor("#DC2626");
                 }
             }
 
-            fillPaint.setColor(barColor);
-            float x1 = plotLeft + i * barW + 2;
-            float x2 = plotLeft + (i + 1) * barW - 2;
-            float y1 = plotTop + plotHeight - barH;
-            float y2 = plotTop + plotHeight;
+            fillPaint.setColor(pstiColor);
+            canvas.drawRect(pstiLeft, baseY - pstiH, pstiRight, baseY, fillPaint);
 
-            canvas.drawRect(x1, y1, x2, y2, fillPaint);
-
-            String valStr = String.format(Locale.US, "%.0f", val);
-            float textWidth = valPaint.measureText(valStr);
-            float columnCenterX = x1 + (x2 - x1) / 2f;
-            canvas.drawText(valStr, columnCenterX - (textWidth / 2f), top + height - 3, valPaint);
-        }
-    }
-
-    private static void drawRtQlGridRow(Canvas canvas, List<Double> history, int left, int top, int width, int height, String title) {
-        Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        fillPaint.setStyle(Paint.Style.FILL);
-
-        Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        strokePaint.setStyle(Paint.Style.STROKE);
-
-        fillPaint.setColor(Color.parseColor("#F8FAFC"));
-        canvas.drawRect(left, top, left + width, top + height, fillPaint);
-
-        strokePaint.setColor(Color.parseColor("#CBD5E1"));
-        strokePaint.setStrokeWidth(1f);
-        canvas.drawRect(left, top, left + width, top + height, strokePaint);
-
-        Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        textPaint.setColor(Color.parseColor("#0F172A"));
-        textPaint.setTextSize(8.5f);
-        textPaint.setFakeBoldText(true);
-        canvas.drawText(title, left + 8, top + 12, textPaint);
-
-        if (history == null || history.isEmpty()) return;
-
-        int plotLeft = left + 12;
-        int plotTop = top + 18;
-        int plotWidth = width - 24;
-        int plotHeight = height - 32;
-
-        double maxVal = 1.0;
-        for (Double v : history) {
-            if (v != null && !Double.isNaN(v) && !Double.isInfinite(v) && v > maxVal) {
-                maxVal = v;
-            }
-        }
-
-        float barW = (float) plotWidth / 15f;
-        Paint valPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        valPaint.setTextSize(6.5f);
-        valPaint.setColor(Color.parseColor("#334155"));
-
-        for (int i = 0; i < history.size(); i++) {
-            Double raw = history.get(i);
-            double val = (raw == null || Double.isNaN(raw) || Double.isInfinite(raw) || raw < 0.0) ? 0.0 : raw;
-            float barH = (float) Math.min(plotHeight, (val / maxVal) * plotHeight);
-
-            fillPaint.setColor(Color.parseColor("#0284C7"));
-            float x1 = plotLeft + i * barW + 2;
-            float x2 = plotLeft + (i + 1) * barW - 2;
-            float y1 = plotTop + plotHeight - barH;
-            float y2 = plotTop + plotHeight;
-
-            canvas.drawRect(x1, y1, x2, y2, fillPaint);
-
-            String valStr = String.format(Locale.US, "%.2f", val);
-            float textWidth = valPaint.measureText(valStr);
-            float columnCenterX = x1 + (x2 - x1) / 2f;
-            canvas.drawText(valStr, columnCenterX - (textWidth / 2f), top + height - 3, valPaint);
+            String label = (rtRaw != null ? String.format(Locale.US, "%.1f", rtVal) : "-")
+                    + "/"
+                    + (pstiRaw != null ? String.format(Locale.US, "%.0f", pstiVal) : "-");
+            float labelW = valPaint.measureText(label);
+            float centerX = (slotLeft + slotRight) / 2.0f;
+            canvas.drawText(label, centerX - labelW / 2.0f, top + height - 3, valPaint);
         }
     }
 
