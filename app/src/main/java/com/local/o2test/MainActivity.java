@@ -239,8 +239,19 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 ui.pacerView.setPointerValue(activePeriodMs / 1000.0f);
             }
 
-            syncChartWithCurrentSession();
-            syncCycleMetricsFromService();
+            if (isRecording) {
+                syncChartWithCurrentSession();
+                syncCycleMetricsFromService();
+            } else {
+                if (ui != null && ui.chartView != null) {
+                    ui.chartView.clearData();
+                }
+                lastCtpNumeric = Double.NaN;
+                lastCtdNumeric = Double.NaN;
+                lastRtRtNumeric = Double.NaN;
+                cachedCtPair = "--/--";
+                cachedRtRt = "--";
+            }
             refreshTwoLineMetricsUi();
             updateRightPanelStatus();
             updatePacerPeriodRegulatorState();
@@ -344,6 +355,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
      */
     private void syncChartWithCurrentSession() {
         if (ui == null || ui.chartView == null) return;
+        if (!isRecording) {
+            ui.chartView.clearData();
+            return;
+        }
         List<DataPoint> sourcePoints;
         if (isBound && hrvService != null) {
             List<DataPoint> servicePoints = hrvService.getSessionDataPoints();
@@ -488,6 +503,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
      * Во время фазы "Тест PSTI" параметры оценки модуляции не рассчитываются и не выводятся (--/-- и --).
      */
     private void syncCycleMetricsFromService() {
+        if (!isRecording) {
+            lastCtpNumeric = Double.NaN;
+            lastCtdNumeric = Double.NaN;
+            lastRtRtNumeric = Double.NaN;
+            cachedCtPair = "--/--";
+            cachedRtRt = "--";
+            return;
+        }
         if (!isBound || hrvService == null) {
             return;
         }
@@ -773,8 +796,12 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             hrvService.setCalibrationCompleted(isRecording && isCalibrationCompleted);
             hrvService.setCallback(createServiceCallback());
         }
-        syncChartWithCurrentSession();
-        syncProgressManagerWithSessionTime();
+        if (isRecording) {
+            syncChartWithCurrentSession();
+            syncProgressManagerWithSessionTime();
+        } else if (ui != null && ui.chartView != null) {
+            ui.chartView.clearData();
+        }
         if (isRecording && isCalibrationCompleted && isBound && hrvService != null) {
             boolean isPostiActive = hrvService.isPostiTraceActive();
             boolean isWithoutModActive = hrvService.isWithoutModulationMode();
