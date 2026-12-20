@@ -48,23 +48,30 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
-    private static double toDirectRtRt(double rawRtRt) {
+    // Порог нечувствительности по модулю для CTp и CTd при определении полярности RtQl
+    private static final double CT_POLARITY_DEADBAND = 0.02;
+
+    private static double toInvertedRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
         }
-        return Math.max(0.0, Math.min(100.0, rawRtRt));
+        double clamped = Math.max(0.0, Math.min(100.0, rawRtRt));
+        return 100.0 - clamped;
     }
 
-    private static String formatDirectRtRt(double rawRtRt) {
-        double directValue = toDirectRtRt(rawRtRt);
-        if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
+    private static String formatInvertedRtRt(double rawRtRt) {
+        double invertedValue = toInvertedRtRt(rawRtRt);
+        if (Double.isNaN(invertedValue) || Double.isInfinite(invertedValue)) {
             return "--";
         }
-        return String.format(Locale.US, "%.2f", directValue);
+        return String.format(Locale.US, "%.2f", invertedValue);
     }
 
     private static int resolveCtPolarity(double ctp, double ctd) {
         if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
+            return 0;
+        }
+        if (Math.abs(ctp) < CT_POLARITY_DEADBAND || Math.abs(ctd) < CT_POLARITY_DEADBAND) {
             return 0;
         }
         double ctpRounded = Math.round(ctp * 100.0) / 100.0;
@@ -117,12 +124,32 @@ public class PdfExporter {
         }
         int transitions = 0;
         int prev = 0;
+        int runLen = 0;
         for (int p : polarities) {
-            if (p == 0) continue;
-            if (prev != 0 && p != prev) {
-                transitions++;
+            if (p == 0) {
+                if (runLen >= 2) {
+                    transitions += (runLen - 1);
+                }
+                runLen = 0;
+                prev = 0;
+                continue;
             }
-            prev = p;
+            if (prev == 0) {
+                prev = p;
+                runLen = 1;
+            } else if (p == -prev) {
+                runLen++;
+                prev = p;
+            } else {
+                if (runLen >= 2) {
+                    transitions += (runLen - 1);
+                }
+                prev = p;
+                runLen = 1;
+            }
+        }
+        if (runLen >= 2) {
+            transitions += (runLen - 1);
         }
         return transitions;
     }
@@ -310,8 +337,8 @@ public class PdfExporter {
             }
         }
 
-        // Единый итоговый RtRt сессии, переданный из SessionExportManager
-        final double summaryRawRtRtFactPct = toDirectRtRt(sessionRtRt);
+        // Единый итоговый RtRt сессии в инвертированном виде (100 - value, формат %.2f)
+        final double summaryInvertedRtRt = toInvertedRtRt(sessionRtRt);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -373,11 +400,11 @@ public class PdfExporter {
             String summaryRtQlDisplay = (!Double.isNaN(sessionRtQl) && !Double.isInfinite(sessionRtQl))
                     ? String.format(Locale.US, "%.2f", Math.max(0.0, sessionRtQl))
                     : "--";
-            String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
+            String summaryRtRtDisplay = formatInvertedRtRt(summaryInvertedRtRt);
 
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtQl:", summaryRtQlDisplay, "Качество удержания (среднее переходов на дамп за сессию)");
-            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (0 - 100%)");
+            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (100 - value, 0 - 100%)");
             drawMetricRow(canvas1, 125, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
             drawMetricRow(canvas1, 138, "Индекс Баевского (SI):", String.format(Locale.US, "%.1f у.е.", avgSi), "Индекс напряжения регуляторных систем");
             drawMetricRow(canvas1, 151, "Энтропия (SampEn):", String.format(Locale.US, "%.2f", avgSampEn), "Хаотичность и сложность регуляции");
@@ -933,7 +960,7 @@ public class PdfExporter {
                                     cumulativeEmaSeries,
                                     HrvCalculator.DEFAULT_RETENTION_THRESHOLD
                             );
-                            rtRtText = formatDirectRtRt(rawRtRt);
+                            rtRtText = formatInvertedRtRt(rawRtRt);
                         }
                     }
 
