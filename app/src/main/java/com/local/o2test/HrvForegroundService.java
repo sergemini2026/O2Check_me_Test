@@ -143,6 +143,9 @@ public class HrvForegroundService extends Service {
     private final List<Double> currentMacroDumpEmaList = Collections.synchronizedList(new ArrayList<>());
     private final List<Double> sessionEmaSeries = Collections.synchronizedList(new ArrayList<>());
 
+    // Порог нечувствительности по модулю для CTp и CTd при определении полярности RtQl
+    private static final double CT_POLARITY_DEADBAND = 0.02;
+
     // Состояние расчёта RtQl (полярные переходы CTp/CTd: +/+ <-> -/-)
     private int rtQlPrevSign = 0;                // -1: (-/-), +1: (+/+), 0: нет опорной полярности / разрыв
     private int rtQlCurrentRunLen = 0;           // длина текущей непрерывной серии микросрезов с переходами (>= 2 -> runLen - 1)
@@ -444,6 +447,9 @@ public class HrvForegroundService extends Service {
 
     private int resolveStrictPolaritySign(double ctp, double ctd) {
         if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
+            return 0;
+        }
+        if (Math.abs(ctp) < CT_POLARITY_DEADBAND || Math.abs(ctd) < CT_POLARITY_DEADBAND) {
             return 0;
         }
         if (ctp > 0.0 && ctd > 0.0) return 1;   // +/+
