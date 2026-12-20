@@ -182,18 +182,27 @@ public class SessionExportManager {
         final double serviceAvgEma;
         final double serviceRtQl;
         final int serviceTrainingMacroDumpCount;
+        final int serviceSegmentRtQlTransitions;
+        final int serviceSessionTotalTransitions;
+        final double serviceFinalizedTrainingDumps;
         if (isBound && hrvService != null) {
             capturedSnapshots = hrvService.flushSnapshotBuffer();
             serviceEmaSeries = hrvService.getSessionEmaSeries();
             serviceAvgEma = hrvService.getCurrentSessionAvgEma();
             serviceRtQl = hrvService.getCurrentSessionRtQl();
             serviceTrainingMacroDumpCount = hrvService.getTrainingMacroDumpCount();
+            serviceSegmentRtQlTransitions = hrvService.getCurrentSegmentRtQlTransitions();
+            serviceSessionTotalTransitions = hrvService.getRtQlSessionTotalTransitions();
+            serviceFinalizedTrainingDumps = hrvService.getFinalizedTrainingDumps();
         } else {
             capturedSnapshots = new ArrayList<>();
             serviceEmaSeries = new ArrayList<>();
             serviceAvgEma = 0.0;
             serviceRtQl = 0.0;
             serviceTrainingMacroDumpCount = 0;
+            serviceSegmentRtQlTransitions = 0;
+            serviceSessionTotalTransitions = 0;
+            serviceFinalizedTrainingDumps = 0.0;
         }
 
         File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
@@ -313,8 +322,12 @@ public class SessionExportManager {
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[EXPORT_MANAGER] Итоговый RtQl: %.2f (тренировочных дампов: %d)",
-                            finalRtQl, serviceTrainingMacroDumpCount));
+                            "[EXPORT_MANAGER] Итоговый RtQl: %.2f (тренировочных дампов: %d, финализировано: %.2f, переходов сегмент/сессия: %d/%d)",
+                            finalRtQl,
+                            serviceTrainingMacroDumpCount,
+                            serviceFinalizedTrainingDumps,
+                            serviceSegmentRtQlTransitions,
+                            serviceSessionTotalTransitions));
                 }
 
                 SessionEntity session = new SessionEntity(
