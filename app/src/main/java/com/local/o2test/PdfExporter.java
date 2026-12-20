@@ -111,6 +111,22 @@ public class PdfExporter {
         return phaseSlipRows;
     }
 
+    private static int countPolarityTransitions(List<Integer> polarities) {
+        if (polarities == null || polarities.size() < 2) {
+            return 0;
+        }
+        int transitions = 0;
+        int prev = 0;
+        for (int p : polarities) {
+            if (p == 0) continue;
+            if (prev != 0 && p != prev) {
+                transitions++;
+            }
+            prev = p;
+        }
+        return transitions;
+    }
+
     public static void generateHrvPdfReport(
             Context context,
             String profileName,
@@ -720,13 +736,35 @@ public class PdfExporter {
             int totalLogSnapshots = logSnapshots.size();
             boolean[] phaseSlipRows = computePhaseSlipRows(logSnapshots);
 
+            // Подсчёт накопленного RtQl по макро-дампам тренировки
+            Map<Integer, Integer> trainingDumpTransitionsMap = new LinkedHashMap<>();
+            Map<Integer, List<Integer>> polaritiesByDump = new LinkedHashMap<>();
+            for (HrvSnapshotEntity s : orderedSlices) {
+                if (s == null || s.isPstiPhase() || s.isMacroDump()) continue;
+                int dumpIdx = s.getDumpIndex();
+                List<Integer> list = polaritiesByDump.get(dumpIdx);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    polaritiesByDump.put(dumpIdx, list);
+                }
+                if (!s.isWithoutModulation()) {
+                    list.add(resolveCtPolarity(s.getCtp(), s.getCtd()));
+                }
+            }
+            for (Map.Entry<Integer, List<Integer>> entry : polaritiesByDump.entrySet()) {
+                trainingDumpTransitionsMap.put(entry.getKey(), countPolarityTransitions(entry.getValue()));
+            }
+
             TextPaint logLegendPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             logLegendPaint.setTextSize(7.2f);
             logLegendPaint.setColor(Color.parseColor("#475569"));
             String logLegendText = "Легенда: серый фон — RMSSD < 10 мс; голубой фон — режим без модуляции; голубой градиент — дыхание 1/2; розовый фон — проскок фазы.";
 
             List<Double> cumulativeEmaSeries = new ArrayList<>();
+            Set<Integer> countedTrainingDumps = new HashSet<>();
+            int cumulativeTrainingTransitions = 0;
             int snapshotIdx = 0;
+
             while (snapshotIdx < totalLogSnapshots) {
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
                 PdfDocument.Page pageN = document.startPage(pageInfoN);
@@ -745,20 +783,22 @@ public class PdfExporter {
                 canvasN.restore();
 
                 int startY = 72;
-                textPaint.setTextSize(8.0f);
+                textPaint.setTextSize(7.8f);
                 textPaint.setFakeBoldText(true);
                 textPaint.setColor(Color.parseColor("#0F172A"));
 
+                // Уплотнённая сетка колонок в пределах MARGIN..PAGE_WIDTH-MARGIN (40..555)
                 canvasN.drawText("Время", MARGIN, startY, textPaint);
-                canvasN.drawText("RMSSD", MARGIN + 40, startY, textPaint);
-                canvasN.drawText("SDNN", MARGIN + 73, startY, textPaint);
-                canvasN.drawText("SI", MARGIN + 105, startY, textPaint);
-                canvasN.drawText("IA", MARGIN + 135, startY, textPaint);
-                canvasN.drawText("PhM", MARGIN + 166, startY, textPaint);
-                canvasN.drawText("LF/HF", MARGIN + 198, startY, textPaint);
-                canvasN.drawText("TP", MARGIN + 234, startY, textPaint);
-                canvasN.drawText("CTp/CTd", MARGIN + 274, startY, textPaint);
-                canvasN.drawText("RtRt", MARGIN + 356, startY, textPaint);
+                canvasN.drawText("RMSSD", MARGIN + 38, startY, textPaint);
+                canvasN.drawText("SDNN", MARGIN + 70, startY, textPaint);
+                canvasN.drawText("SI", MARGIN + 100, startY, textPaint);
+                canvasN.drawText("IA", MARGIN + 128, startY, textPaint);
+                canvasN.drawText("PhM", MARGIN + 156, startY, textPaint);
+                canvasN.drawText("LF/HF", MARGIN + 186, startY, textPaint);
+                canvasN.drawText("TP", MARGIN + 220, startY, textPaint);
+                canvasN.drawText("CTp/CTd", MARGIN + 254, startY, textPaint);
+                canvasN.drawText("RtQl", MARGIN + 324, startY, textPaint);
+                canvasN.drawText("RtRt", MARGIN + 362, startY, textPaint);
                 canvasN.drawText("Модуляция", MARGIN + 412, startY, textPaint);
 
                 strokePaint.setColor(Color.parseColor("#CBD5E1"));
@@ -853,9 +893,11 @@ public class PdfExporter {
                     }
 
                     String ctPairText;
+                    String rtQlText;
                     String rtRtText;
                     if (isPstiPhase) {
                         ctPairText = "--/--";
+                        rtQlText = "--";
                         rtRtText = "--";
                     } else {
                         double ctp = s.getCtp();
@@ -872,6 +914,18 @@ public class PdfExporter {
                             ctPairText = "--/--";
                         }
 
+                        int dumpIdx = s.getDumpIndex();
+                        if (trainingDumpTransitionsMap.containsKey(dumpIdx) && !countedTrainingDumps.contains(dumpIdx)) {
+                            countedTrainingDumps.add(dumpIdx);
+                            cumulativeTrainingTransitions += trainingDumpTransitionsMap.get(dumpIdx);
+                        }
+                        if (!countedTrainingDumps.isEmpty()) {
+                            double rowRtQl = (double) cumulativeTrainingTransitions / (double) countedTrainingDumps.size();
+                            rtQlText = String.format(Locale.US, "%.2f", rowRtQl);
+                        } else {
+                            rtQlText = "0.00";
+                        }
+
                         if (cumulativeEmaSeries.isEmpty()) {
                             rtRtText = "--";
                         } else {
@@ -884,15 +938,16 @@ public class PdfExporter {
                     }
 
                     canvasN.drawText(timeFormat.format(new Date(s.getTimestamp())), MARGIN, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.1f", s.getRmssd()), MARGIN + 40, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.1f", s.getSdnn()), MARGIN + 73, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.1f", s.getBaevskySi()), MARGIN + 105, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.0f%%", iaPct), MARGIN + 135, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.2f", s.getPhim()), MARGIN + 166, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.2f", s.getLfHfRatio()), MARGIN + 198, currentYLog, textPaint);
-                    canvasN.drawText(String.format(Locale.US, "%.0f", s.getTotalPower()), MARGIN + 234, currentYLog, textPaint);
-                    canvasN.drawText(ctPairText, MARGIN + 274, currentYLog, textPaint);
-                    canvasN.drawText(rtRtText, MARGIN + 356, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.1f", s.getRmssd()), MARGIN + 38, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.1f", s.getSdnn()), MARGIN + 70, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.1f", s.getBaevskySi()), MARGIN + 100, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.0f%%", iaPct), MARGIN + 128, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.2f", s.getPhim()), MARGIN + 156, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.2f", s.getLfHfRatio()), MARGIN + 186, currentYLog, textPaint);
+                    canvasN.drawText(String.format(Locale.US, "%.0f", s.getTotalPower()), MARGIN + 220, currentYLog, textPaint);
+                    canvasN.drawText(ctPairText, MARGIN + 254, currentYLog, textPaint);
+                    canvasN.drawText(rtQlText, MARGIN + 324, currentYLog, textPaint);
+                    canvasN.drawText(rtRtText, MARGIN + 362, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.1f с (%s)", modSec, ratioLabel), MARGIN + 412, currentYLog, textPaint);
 
                     currentYLog += 18;
