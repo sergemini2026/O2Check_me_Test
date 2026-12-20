@@ -484,13 +484,30 @@ public class HrvForegroundService extends Service {
     }
 
     /**
-     * Итоговый RtQl за сессию: сумма переходов / количество тренировочных дампов (с дробным хвостом микросрезов).
+     * Суммарное число переходов по сессии (завершённые сегменты + текущий сегмент).
+     */
+    public int getRtQlSessionTotalTransitions() {
+        return rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions();
+    }
+
+    /**
+     * Зафиксированное число тренировочных дампов (с учётом порога хвоста >= 2 микросрезов).
+     */
+    public double getFinalizedTrainingDumps() {
+        return finalizedTrainingDumps;
+    }
+
+    /**
+     * Итоговый RtQl за сессию: сумма переходов / количество тренировочных дампов (хвост учитывается только при >= 2 микросрезах).
      */
     public double getCurrentSessionRtQl() {
         int totalTransitions = rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions();
+        int tailSlices = (currentTrainingMicroSliceCount >= 2)
+                ? Math.min(currentTrainingMicroSliceCount, 5)
+                : 0;
         double denom = sessionRtQlFinalized
                 ? finalizedTrainingDumps
-                : (trainingMacroDumpCount + (Math.min(currentTrainingMicroSliceCount, 5) / 6.0));
+                : (trainingMacroDumpCount + (tailSlices / 6.0));
         return denom > 0.0 ? ((double) totalTransitions / denom) : 0.0;
     }
 
@@ -1345,7 +1362,10 @@ public class HrvForegroundService extends Service {
         closeRtQlRunIfNeeded();
         rtQlSessionTotalTransitions += rtQlSegmentTransitions;
         rtQlSegmentTransitions = 0;
-        finalizedTrainingDumps = trainingMacroDumpCount + (Math.min(currentTrainingMicroSliceCount, 5) / 6.0);
+        int tailSlices = (currentTrainingMicroSliceCount >= 2)
+                ? Math.min(currentTrainingMicroSliceCount, 5)
+                : 0;
+        finalizedTrainingDumps = trainingMacroDumpCount + (tailSlices / 6.0);
         sessionRtQlFinalized = true;
         currentTrainingMicroSliceCount = 0;
 
