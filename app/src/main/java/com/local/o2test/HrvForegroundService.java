@@ -246,6 +246,8 @@ public class HrvForegroundService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        // Гарантируем нулевое/сброшенное состояние RtQl при старте процесса сервиса
+        resetRtQlSession();
 
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (powerManager != null) {
@@ -513,6 +515,37 @@ public class HrvForegroundService extends Service {
 
     public int getTrainingMacroDumpCount() {
         return trainingMacroDumpCount;
+    }
+
+    /**
+     * Признак наличия актуальных данных RtQl в текущей сессии (используется UI для исключения некорректного вывода при старте).
+     */
+    public boolean hasActiveRtQlData() {
+        if (!isRecording) {
+            return false;
+        }
+        return (rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions()) > 0
+                || trainingMacroDumpCount > 0
+                || currentTrainingMicroSliceCount >= 2;
+    }
+
+    /**
+     * Перевод числового индекса RtQl в процентное соотношение от базового максимума 5.0 (0..100%).
+     */
+    public static int calculateRtQlPercent(double rtQl) {
+        if (Double.isNaN(rtQl) || Double.isInfinite(rtQl) || rtQl <= 0.0) {
+            return 0;
+        }
+        double pct = (rtQl / 5.0) * 100.0;
+        return (int) Math.round(Math.max(0.0, Math.min(100.0, pct)));
+    }
+
+    /**
+     * Единый формат вывода RtQl: "[A] [B]%" (числовое значение и процентное соотношение).
+     */
+    public static String formatRtQlBracketed(double rtQl) {
+        double safeVal = (Double.isNaN(rtQl) || Double.isInfinite(rtQl)) ? 0.0 : Math.max(0.0, rtQl);
+        return String.format(Locale.US, "[%.2f] [%d]%%", safeVal, calculateRtQlPercent(safeVal));
     }
 
     public void setPresetPattern(int targetX) {
@@ -1380,6 +1413,11 @@ public class HrvForegroundService extends Service {
         stopUdpBroadcastScheduler();
         stopAudioAndClock();
 
+        // Сбрасываем счётчики активного сегмента RtQl после фиксации итогового значения сессии
+        rtQlPrevSign = 0;
+        rtQlCurrentRunLen = 0;
+        rtQlSegmentTransitions = 0;
+
         synchronized (contourLock) {
             contourActive = false;
             contourCompletedFullCycles = 0;
@@ -1775,8 +1813,8 @@ public class HrvForegroundService extends Service {
                 }
 
                 if (DEBUG) {
-                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f | RtQl: %.2f",
-                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma, getCurrentSessionRtQl()));
+                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f | RtQl: %s",
+                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma, formatRtQlBracketed(getCurrentSessionRtQl())));
                 }
 
                 if (callback != null) {
