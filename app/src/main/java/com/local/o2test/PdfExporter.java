@@ -48,19 +48,22 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
+    // Возвращает инвертированное значение RtRt по формуле (100 - value) в диапазоне [0.0..100.0]
     private static double toDirectRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
         }
-        return Math.max(0.0, Math.min(100.0, rawRtRt));
+        double clamped = Math.max(0.0, Math.min(100.0, rawRtRt));
+        return 100.0 - clamped;
     }
 
+    // Форматирует инвертированное значение RtRt (100 - value) с точностью %.2f
     private static String formatDirectRtRt(double rawRtRt) {
-        double directValue = toDirectRtRt(rawRtRt);
-        if (Double.isNaN(directValue) || Double.isInfinite(directValue)) {
+        double invertedValue = toDirectRtRt(rawRtRt);
+        if (Double.isNaN(invertedValue) || Double.isInfinite(invertedValue)) {
             return "--";
         }
-        return String.format(Locale.US, "%.2f", directValue);
+        return String.format(Locale.US, "%.2f", invertedValue);
     }
 
     private static int resolveCtPolarity(double ctp, double ctd) {
@@ -310,8 +313,8 @@ public class PdfExporter {
             }
         }
 
-        // Единый итоговый RtRt сессии, переданный из SessionExportManager
-        final double summaryRawRtRtFactPct = toDirectRtRt(sessionRtRt);
+        // Единый инвертированный RtRt сессии (100 - value) для сводки отчёта
+        final double summaryInvertedRtRtPct = toDirectRtRt(sessionRtRt);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -373,11 +376,11 @@ public class PdfExporter {
             String summaryRtQlDisplay = (!Double.isNaN(sessionRtQl) && !Double.isInfinite(sessionRtQl))
                     ? String.format(Locale.US, "%.2f", Math.max(0.0, sessionRtQl))
                     : "--";
-            String summaryRtRtDisplay = formatDirectRtRt(summaryRawRtRtFactPct);
+            String summaryRtRtDisplay = formatDirectRtRt(summaryInvertedRtRtPct);
 
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtQl:", summaryRtQlDisplay, "Качество удержания (среднее переходов на дамп за сессию)");
-            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (0 - 100%)");
+            drawMetricRow(canvas1, 112, "RtRt:", summaryRtRtDisplay, "Коэффициент Ошибки Удержания (0 - 100%, 100 - value)");
             drawMetricRow(canvas1, 125, "Индекс PSTI (след):", String.format(Locale.US, "%.1f%%", pstiScore), "Средний индекс по дампам теста PSTI");
             drawMetricRow(canvas1, 138, "Индекс Баевского (SI):", String.format(Locale.US, "%.1f у.е.", avgSi), "Индекс напряжения регуляторных систем");
             drawMetricRow(canvas1, 151, "Энтропия (SampEn):", String.format(Locale.US, "%.2f", avgSampEn), "Хаотичность и сложность регуляции");
