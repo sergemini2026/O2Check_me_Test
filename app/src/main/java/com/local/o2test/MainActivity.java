@@ -31,7 +31,6 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -578,11 +577,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         syncCycleMetricsFromService();
         double avgEma = (isBound && hrvService != null) ? hrvService.getCurrentSessionAvgEma() : 0.0;
         double rtQlSummary = (isBound && hrvService != null) ? hrvService.getCurrentSessionRtQl() : 0.0;
+        String rtQlFormatted = (isBound && hrvService != null)
+                ? HrvForegroundService.formatRtQlBracketed(rtQlSummary)
+                : String.format(Locale.US, "[%.2f] [%d]%%", rtQlSummary, HrvForegroundService.calculateRtQlPercent(rtQlSummary));
         String rtRtSummaryStr = (!Double.isNaN(lastRtRtNumeric) && !Double.isInfinite(lastRtRtNumeric))
                 ? String.format(Locale.US, "%.2f", lastRtRtNumeric)
                 : "--";
         lastSessionSummaryText = String.format(Locale.US,
-                "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | RtQl: %.2f | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
+                "Профиль: %s | Режим: %s | Дампов: %d | RMSSD: %s | pNN50: %s | LF/HF: %s | TP: %s | CTp/CTd: %s | RtRt: %s | RtQl: %s | Средняя EMA: %.4f | IA: %s | PSTI: %.1f%%",
                 activeProfileName,
                 currentWorkoutMode,
                 sessionDumpCount,
@@ -592,7 +594,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 cachedTp,
                 cachedCtPair,
                 rtRtSummaryStr,
-                rtQlSummary,
+                rtQlFormatted,
                 avgEma,
                 formatIaForHrvLine(cachedIa),
                 lastPstiScore
@@ -1014,9 +1016,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 onLog(logMsg);
 
                 if (isBound && hrvService != null) {
+                    double rtQlVal = hrvService.getCurrentSessionRtQl();
                     onLog(String.format(Locale.US,
-                            "[RtQl] Текущий индекс: %.2f (тренировочных дампов: %d, переходов в сегменте: %d)",
-                            hrvService.getCurrentSessionRtQl(),
+                            "[RtQl] Текущий индекс: %s (тренировочных дампов: %d, переходов в сегменте: %d)",
+                            HrvForegroundService.formatRtQlBracketed(rtQlVal),
                             hrvService.getTrainingMacroDumpCount(),
                             hrvService.getCurrentSegmentRtQlTransitions()));
                 }
@@ -1487,18 +1490,19 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     private String buildRtQlStatusSuffix() {
-        if (!isBound || hrvService == null) {
+        if (!isRecording || !isBound || hrvService == null) {
             return "";
         }
-        int trainDumps = hrvService.getTrainingMacroDumpCount();
-        if (trainDumps <= 0 && !isRecording) {
+        // Скрываем RtQl при старте/остановке до появления актуальных данных в активной сессии
+        if (!hrvService.hasActiveRtQlData()) {
             return "";
         }
         double rtQl = hrvService.getCurrentSessionRtQl();
         if (Double.isNaN(rtQl) || Double.isInfinite(rtQl)) {
             return "";
         }
-        return String.format(Locale.US, " RtQl [%.2f]", rtQl);
+        // Единый формат по ТЗ: " RtQl [A] [B]%"
+        return " RtQl " + HrvForegroundService.formatRtQlBracketed(rtQl);
     }
 
     private void updateRightPanelStatus() {
