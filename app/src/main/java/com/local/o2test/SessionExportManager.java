@@ -226,12 +226,10 @@ public class SessionExportManager {
 
                 if (!capturedSnapshots.isEmpty()) {
                     for (SessionSnapshot snapshot : capturedSnapshots) {
-                        // Передаём 2 аргумента в соответствии с @JvmStatic normalizeBreathRatio(String, boolean) в HrvSnapshotEntity
                         String normalizedRatio = HrvSnapshotEntity.normalizeBreathRatio(
                                 snapshot.getBreathRatio(),
                                 snapshot.isPstiPhase()
                         );
-                        // Фиксируем отсутствие активной модуляции (ручной режим без модуляции или фаза «Тест PSTI»)
                         boolean isWithoutModulation = snapshot.isWithoutModulation() || snapshot.isPstiPhase();
                         HrvSnapshotEntity entity = new HrvSnapshotEntity(
                                 snapshot.getTimestamp(),
@@ -269,7 +267,8 @@ public class SessionExportManager {
                     }
 
                     if (DEBUG) {
-                        Log.d(TAG, String.format(Locale.US, "[EXPORT_MANAGER] Буфер выгружен: всего снимков = %d, валидных в БД = %d, из них макро-дампов (isMacroDump=true) = %d",
+                        Log.d(TAG, String.format(Locale.US,
+                                "[EXPORT_MANAGER] Буфер выгружен: всего снимков = %d, валидных в БД = %d, из них макро-дампов (isMacroDump=true) = %d",
                                 capturedSnapshots.size(), entityList.size(), dumpSnapshotsCount));
                     }
 
@@ -290,7 +289,6 @@ public class SessionExportManager {
 
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
 
-                // Единый расчёт прямого RtRt по серии EMA
                 double computedRawRtRt = Double.NaN;
                 if (!effectiveEmaSeries.isEmpty()) {
                     computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
@@ -315,7 +313,6 @@ public class SessionExportManager {
                         : calculateMeanEma(effectiveEmaSeries);
                 String finalRetentionSign = resolveRetentionSign(finalAvgEma);
 
-                // Защита от NaN/Infinity для итогового RtQl перед записью в Room
                 final double finalRtQl = (!Double.isNaN(serviceRtQl) && !Double.isInfinite(serviceRtQl))
                         ? Math.max(0.0, serviceRtQl)
                         : 0.0;
@@ -491,7 +488,6 @@ public class SessionExportManager {
         return result;
     }
 
-    // Резервный расчёт прямого значения RtRt (%) по снимкам сессии вне фазы PSTI
     private static double computeDirectMacroDumpRtRtPct(List<HrvSnapshotEntity> slices) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
