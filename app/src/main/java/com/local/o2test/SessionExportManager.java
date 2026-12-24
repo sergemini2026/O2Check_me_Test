@@ -39,6 +39,11 @@ public class SessionExportManager {
 
     public interface ExportCallback {
         void onLog(String message);
+
+        // Опциональный колбэк завершения экспорта (CSV + БД + PDF);
+        // default-реализация сохраняет обратную совместимость с остальными вызывающими классами.
+        default void onExportFinished(boolean success) {
+        }
     }
 
     // Возвращает прямое значение RtRt в диапазоне [0.0..100.0]
@@ -175,7 +180,13 @@ public class SessionExportManager {
                                                   final boolean isBound,
                                                   final ExportCallback callback) {
         final double lastPstiLfHfRatio = lastPstiRmssdRatio;
-        if (activeProfileId == -1L) return;
+        if (activeProfileId == -1L) {
+            if (callback != null) {
+                android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                mainHandler.post(() -> callback.onExportFinished(false));
+            }
+            return;
+        }
 
         final List<SessionSnapshot> capturedSnapshots;
         final List<Double> serviceEmaSeries;
@@ -214,6 +225,7 @@ public class SessionExportManager {
         final String customPath = profileDir.getAbsolutePath();
 
         dbExecutor.execute(() -> {
+            android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
             try {
                 AppDatabase db = AppDatabase.getInstance(context.getApplicationContext());
                 long rawEndTime = System.currentTimeMillis();
@@ -399,8 +411,6 @@ public class SessionExportManager {
                     rtQlHistory.add(persistedSessionRtQl);
                 }
 
-                android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
-
                 mainHandler.post(() -> PdfExporter.generateHrvPdfReport(
                         context,
                         activeProfileName,
@@ -424,18 +434,21 @@ public class SessionExportManager {
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
                                 dbExecutor.execute(() -> {
                                     db.sessionDao().updatePathsSync(sessionId, pdfFilePath, csvPath);
+                                    mainHandler.post(() -> {
+                                        if (callback != null) {
+                                            callback.onLog("PDF успешно создан в папке профиля: " + fileNamePdf);
+                                            callback.onExportFinished(true);
+                                        }
+                                        Toast.makeText(context, "Сессия и отчеты сохранены в папку профиля", Toast.LENGTH_LONG).show();
+                                    });
                                 });
-
-                                if (callback != null) {
-                                    callback.onLog("PDF успешно создан в папке профиля: " + fileNamePdf);
-                                }
-                                Toast.makeText(context, "Сессия и отчеты сохранены в папку профиля", Toast.LENGTH_LONG).show();
                             }
 
                             @Override
                             public void onError(String errorMessage) {
                                 if (callback != null) {
                                     callback.onLog("Ошибка создания PDF: " + errorMessage);
+                                    callback.onExportFinished(false);
                                 }
                             }
                         }
@@ -444,6 +457,7 @@ public class SessionExportManager {
             } catch (Exception e) {
                 if (callback != null) {
                     callback.onLog("Ошибка записи сессии в БД: " + e.getMessage());
+                    mainHandler.post(() -> callback.onExportFinished(false));
                 }
             }
         });
