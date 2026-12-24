@@ -48,22 +48,21 @@ public class PdfExporter {
     private static final int PAGE_HEIGHT = 842;
     private static final int MARGIN = 40;
 
-    // Возвращает инвертированное значение RtRt по формуле (100 - value) в диапазоне [0.0..100.0]
-    private static double toDirectRtRt(double rawRtRt) {
+    // Нормализует итоговое значение RtRt в диапазон [0.0..100.0]
+    private static double sanitizeRtRt(double rawRtRt) {
         if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
             return Double.NaN;
         }
-        double clamped = Math.max(0.0, Math.min(100.0, rawRtRt));
-        return 100.0 - clamped;
+        return Math.max(0.0, Math.min(100.0, rawRtRt));
     }
 
-    // Форматирует инвертированное значение RtRt (100 - value) с точностью %.2f
-    private static String formatDirectRtRt(double rawRtRt) {
-        double invertedValue = toDirectRtRt(rawRtRt);
-        if (Double.isNaN(invertedValue) || Double.isInfinite(invertedValue)) {
+    // Форматирует итоговое значение RtRt с точностью %.2f
+    private static String formatRtRt(double rawRtRt) {
+        double value = sanitizeRtRt(rawRtRt);
+        if (Double.isNaN(value) || Double.isInfinite(value)) {
             return "--";
         }
-        return String.format(Locale.US, "%.2f", invertedValue);
+        return String.format(Locale.US, "%.2f", value);
     }
 
     private static int resolveCtPolarity(double ctp, double ctd) {
@@ -313,8 +312,8 @@ public class PdfExporter {
             }
         }
 
-        // Единый инвертированный RtRt сессии (100 - value) для сводки отчёта
-        final double summaryInvertedRtRtPct = toDirectRtRt(sessionRtRt);
+        // Единое итоговое значение RtRt сессии для сводки отчёта
+        final double summaryRtRtPct = sanitizeRtRt(sessionRtRt);
 
         List<Integer> trainingRrList = new ArrayList<>();
         if (trainingDataPoints != null) {
@@ -376,7 +375,7 @@ public class PdfExporter {
             String summaryRtQlDisplay = (!Double.isNaN(sessionRtQl) && !Double.isInfinite(sessionRtQl))
                     ? String.format(Locale.US, "%.2f", Math.max(0.0, sessionRtQl))
                     : "--";
-            String summaryRtRtDisplay = formatDirectRtRt(summaryInvertedRtRtPct);
+            String summaryRtRtDisplay = formatRtRt(summaryRtRtPct);
 
             drawMetricRow(canvas1, 86, "Индекс Аттрактора (IA):", String.format(Locale.US, "%.1f%%", iaPercent), "Степень вовлечения в когерентность (0-100%)");
             drawMetricRow(canvas1, 99, "RtQl:", summaryRtQlDisplay, "Качество удержания (среднее переходов на дамп за сессию)");
@@ -917,7 +916,7 @@ public class PdfExporter {
                                     cumulativeEmaSeries,
                                     HrvCalculator.DEFAULT_RETENTION_THRESHOLD
                             );
-                            rtRtText = formatDirectRtRt(rawRtRt);
+                            rtRtText = formatRtRt(rawRtRt);
                         }
                     }
 
