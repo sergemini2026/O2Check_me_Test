@@ -148,6 +148,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     // Флаг осознанного выхода из приложения/сессии, чтобы случайное уничтожение Activity при смене режима окна не срывало запись
     private boolean isExplicitExit = false;
 
+    // Флаг сохранения текущей сессии (false/0 — не сохранялась, true/1 — сохранение успешно завершено)
+    private boolean isSessionSaved = false;
+
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
 
     private static SpannableString getCenteredTitle(String title) {
@@ -1190,14 +1193,14 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 if (!isRecording) {
                     isTrainingModeActive = true;
                     startMonitoringPanel();
+                } else if (isSessionSaved) {
+                    // Сессия уже сохранялась в течение текущего цикла — предупреждение не выводим
+                    stopMonitoring();
                 } else {
                     new AlertDialog.Builder(this)
                             .setTitle(getCenteredTitle("⚠️ [ВНИМАНИЕ!]"))
                             .setMessage("Данные сессии не сохранены! Сохранить данные?")
-                            .setPositiveButton("Да", (dialog, which) -> {
-                                saveSessionAutomatically();
-                                stopMonitoring();
-                            })
+                            .setPositiveButton("Да", (dialog, which) -> saveSessionAutomatically(this::stopMonitoring))
                             .setNegativeButton("Нет", (dialog, which) -> stopMonitoring())
                             .show();
                 }
@@ -1453,6 +1456,10 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     private void saveSessionAutomatically() {
+        saveSessionAutomatically(null);
+    }
+
+    private void saveSessionAutomatically(Runnable onExportDone) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < cycleLfHfValuesList.size(); i++) {
             if (i > 0) sb.append(",");
@@ -1479,7 +1486,22 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 dbExecutor,
                 hrvService,
                 isBound,
-                msg -> onLog(msg)
+                new SessionExportManager.ExportCallback() {
+                    @Override
+                    public void onLog(String message) {
+                        MainActivity.this.onLog(message);
+                    }
+
+                    @Override
+                    public void onExportFinished(boolean success) {
+                        if (success) {
+                            isSessionSaved = true;
+                        }
+                        if (onExportDone != null) {
+                            onExportDone.run();
+                        }
+                    }
+                }
         );
     }
 
@@ -1760,6 +1782,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         }
 
         isRecording = true;
+        isSessionSaved = false;
         updateSaveButtonState();
         updatePresetButtonsState();
         isCalibrationCompleted = false;
@@ -1894,6 +1917,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         captureSessionEndSummary();
 
         isRecording = false;
+        isSessionSaved = false;
         updateSaveButtonState();
         isTrainingModeActive = false;
         isCalibrationCompleted = false;
