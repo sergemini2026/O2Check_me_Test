@@ -589,7 +589,7 @@ public class PdfExporter {
             textPaint.setTextSize(11f);
             textPaint.setFakeBoldText(true);
             textPaint.setColor(Color.parseColor("#0F172A"));
-            canvas1.drawText("2. Клиническое заключение и статус", MARGIN, block2Top, textPaint);
+            canvas1.drawText("2. Статус состояния", MARGIN, block2Top, textPaint);
 
             int markerTop = block2Top + 6;
             int markerBottom = markerTop + 22;
@@ -847,36 +847,24 @@ public class PdfExporter {
             int rowsPerPage = 21;
             int totalLogSnapshots = logSnapshots.size();
 
-            // Подсчёт накопленного RtQl по макро-дампам тренировки
-            Map<Integer, Integer> trainingDumpTransitionsMap = new LinkedHashMap<>();
-            Map<Integer, List<Integer>> polaritiesByDump = new LinkedHashMap<>();
-            for (HrvSnapshotEntity s : orderedSlices) {
-                if (s == null || s.isPstiPhase() || s.isMacroDump()) continue;
-                int dumpIdx = s.getDumpIndex();
-                List<Integer> list = polaritiesByDump.get(dumpIdx);
-                if (list == null) {
-                    list = new ArrayList<>();
-                    polaritiesByDump.put(dumpIdx, list);
-                }
-                if (!s.isWithoutModulation()) {
-                    list.add(resolveCtPolarity(s.getCtp(), s.getCtd()));
-                }
-            }
-            for (Map.Entry<Integer, List<Integer>> entry : polaritiesByDump.entrySet()) {
-                trainingDumpTransitionsMap.put(entry.getKey(), countPolarityTransitions(entry.getValue()));
-            }
-
             TextPaint logLegendPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
             logLegendPaint.setTextSize(7.2f);
             logLegendPaint.setColor(Color.parseColor("#475569"));
             String logLegendText = "Легенда: серый фон — RMSSD < 10 мс; голубой фон — режим без модуляции; голубой градиент — дыхание 1/2; розовый фон — проскок фазы.";
 
             List<Double> cumulativeEmaSeries = new ArrayList<>();
-            Set<Integer> countedTrainingDumps = new HashSet<>();
-            int cumulativeTrainingTransitions = 0;
+            int cumulativeMicroTransitions = 0;
+            int prevPolarity = 0;
             int snapshotIdx = 0;
 
+            PdfDocument.Page lastLogPage = null;
+            Canvas lastLogCanvas = null;
+            int lastLogBottomY = 0;
+
             while (snapshotIdx < totalLogSnapshots) {
+                if (lastLogPage != null) {
+                    document.finishPage(lastLogPage);
+                }
                 PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
                 PdfDocument.Page pageN = document.startPage(pageInfoN);
                 Canvas canvasN = pageN.getCanvas();
@@ -908,7 +896,7 @@ public class PdfExporter {
                 canvasN.drawText("LF/HF", MARGIN + 186, startY, textPaint);
                 canvasN.drawText("TP", MARGIN + 220, startY, textPaint);
                 canvasN.drawText("CTp/CTd", MARGIN + 254, startY, textPaint);
-                canvasN.drawText("RtQl", MARGIN + 324, startY, textPaint);
+                canvasN.drawText("nRtQl", MARGIN + 324, startY, textPaint);
                 canvasN.drawText("RtRt", MARGIN + 362, startY, textPaint);
                 canvasN.drawText("Модуляция", MARGIN + 412, startY, textPaint);
 
@@ -1004,11 +992,11 @@ public class PdfExporter {
                     }
 
                     String ctPairText;
-                    String rtQlText;
+                    String nRtQlText;
                     String rtRtText;
                     if (isPstiPhase) {
                         ctPairText = "--/--";
-                        rtQlText = "--";
+                        nRtQlText = "--";
                         rtRtText = "--";
                     } else {
                         double ctp = s.getCtp();
@@ -1025,17 +1013,14 @@ public class PdfExporter {
                             ctPairText = "--/--";
                         }
 
-                        int dumpIdx = s.getDumpIndex();
-                        if (trainingDumpTransitionsMap.containsKey(dumpIdx) && !countedTrainingDumps.contains(dumpIdx)) {
-                            countedTrainingDumps.add(dumpIdx);
-                            cumulativeTrainingTransitions += trainingDumpTransitionsMap.get(dumpIdx);
+                        int pol = s.isWithoutModulation() ? 0 : resolveCtPolarity(ctp, ctd);
+                        if (pol != 0 && prevPolarity != 0 && pol != prevPolarity) {
+                            cumulativeMicroTransitions++;
                         }
-                        if (!countedTrainingDumps.isEmpty()) {
-                            double rowRtQl = (double) cumulativeTrainingTransitions / (double) countedTrainingDumps.size();
-                            rtQlText = String.format(Locale.US, "%.2f", rowRtQl);
-                        } else {
-                            rtQlText = "0.00";
+                        if (pol != 0) {
+                            prevPolarity = pol;
                         }
+                        nRtQlText = String.valueOf(cumulativeMicroTransitions);
 
                         if (cumulativeEmaSeries.isEmpty()) {
                             rtRtText = "--";
@@ -1057,7 +1042,7 @@ public class PdfExporter {
                     canvasN.drawText(String.format(Locale.US, "%.2f", s.getLfHfRatio()), MARGIN + 186, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.0f", s.getTotalPower()), MARGIN + 220, currentYLog, textPaint);
                     canvasN.drawText(ctPairText, MARGIN + 254, currentYLog, textPaint);
-                    canvasN.drawText(rtQlText, MARGIN + 324, currentYLog, textPaint);
+                    canvasN.drawText(nRtQlText, MARGIN + 324, currentYLog, textPaint);
                     canvasN.drawText(rtRtText, MARGIN + 362, currentYLog, textPaint);
                     canvasN.drawText(String.format(Locale.US, "%.1f с (%s)", modSec, ratioLabel), MARGIN + 412, currentYLog, textPaint);
 
@@ -1066,29 +1051,48 @@ public class PdfExporter {
                     snapshotIdx++;
                 }
 
-                document.finishPage(pageN);
+                lastLogPage = pageN;
+                lastLogCanvas = canvasN;
+                lastLogBottomY = currentYLog;
             }
 
-            // Блок 7: Итоговое клиническое заключение
-            PdfDocument.PageInfo pageInfoConclusion = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
-            PdfDocument.Page pageConclusion = document.startPage(pageInfoConclusion);
-            Canvas canvasConclusion = pageConclusion.getCanvas();
-            canvasConclusion.drawColor(Color.WHITE);
+            // Блок 7: Итоговое клиническое заключение (встраивается на последнюю страницу лога при наличии места)
+            final int conclusionBlockHeight = 112;
+            Canvas canvasConclusion;
+            PdfDocument.Page pageConclusion = null;
+            int conclusionTopY;
+
+            if (lastLogPage != null && lastLogCanvas != null && (lastLogBottomY + conclusionBlockHeight <= PAGE_HEIGHT - MARGIN)) {
+                canvasConclusion = lastLogCanvas;
+                conclusionTopY = lastLogBottomY + 14;
+            } else {
+                if (lastLogPage != null) {
+                    document.finishPage(lastLogPage);
+                    lastLogPage = null;
+                }
+                PdfDocument.PageInfo pageInfoConclusion = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
+                pageConclusion = document.startPage(pageInfoConclusion);
+                canvasConclusion = pageConclusion.getCanvas();
+                canvasConclusion.drawColor(Color.WHITE);
+                conclusionTopY = 40;
+            }
 
             textPaint.setColor(Color.parseColor("#0F172A"));
             textPaint.setTextSize(12f);
             textPaint.setFakeBoldText(true);
-            canvasConclusion.drawText("Итоговое клиническое заключение", MARGIN, 40, textPaint);
+            canvasConclusion.drawText("7. Итоговое клиническое заключение", MARGIN, conclusionTopY, textPaint);
 
+            int boxTop = conclusionTopY + 14;
+            int boxBottom = boxTop + 96;
             fillPaint.setColor(Color.parseColor("#F8FAFC"));
-            canvasConclusion.drawRect(MARGIN, 54, PAGE_WIDTH - MARGIN, 150, fillPaint);
+            canvasConclusion.drawRect(MARGIN, boxTop, PAGE_WIDTH - MARGIN, boxBottom, fillPaint);
             strokePaint.setColor(statusColor);
             strokePaint.setStrokeWidth(1.2f);
-            canvasConclusion.drawRect(MARGIN, 54, PAGE_WIDTH - MARGIN, 150, strokePaint);
+            canvasConclusion.drawRect(MARGIN, boxTop, PAGE_WIDTH - MARGIN, boxBottom, strokePaint);
 
             titlePaint.setColor(statusColor);
             canvasConclusion.save();
-            canvasConclusion.translate(MARGIN + 12, 62);
+            canvasConclusion.translate(MARGIN + 12, boxTop + 8);
             StaticLayout.Builder.obtain(statusTitle, 0, statusTitle.length(), titlePaint, PAGE_WIDTH - 2 * MARGIN - 24)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvasConclusion);
             canvasConclusion.restore();
@@ -1097,12 +1101,16 @@ public class PdfExporter {
             conclusionDescPaint.setTextSize(9.5f);
             conclusionDescPaint.setColor(Color.parseColor("#1E293B"));
             canvasConclusion.save();
-            canvasConclusion.translate(MARGIN + 12, 84);
+            canvasConclusion.translate(MARGIN + 12, boxTop + 30);
             StaticLayout.Builder.obtain(statusDesc, 0, statusDesc.length(), conclusionDescPaint, PAGE_WIDTH - 2 * MARGIN - 24)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvasConclusion);
             canvasConclusion.restore();
 
-            document.finishPage(pageConclusion);
+            if (pageConclusion != null) {
+                document.finishPage(pageConclusion);
+            } else if (lastLogPage != null) {
+                document.finishPage(lastLogPage);
+            }
 
             if (DEBUG) {
                 Log.d(TAG, String.format(Locale.US, "[PDF_EXPORTER] Сформирован отчёт: срезов в логе=%d",
