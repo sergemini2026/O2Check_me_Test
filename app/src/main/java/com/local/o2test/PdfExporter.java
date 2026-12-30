@@ -80,7 +80,7 @@ public class PdfExporter {
         return 0;
     }
 
-    private static boolean[] computePhaseSlipRows(List<HrvSnapshotEntity> logSnapshots) {
+    private static boolean[] computePhaseSlipRowsFallback(List<HrvSnapshotEntity> logSnapshots) {
         int count = (logSnapshots != null) ? logSnapshots.size() : 0;
         boolean[] phaseSlipRows = new boolean[count];
         if (count < 2) {
@@ -113,23 +113,7 @@ public class PdfExporter {
         return phaseSlipRows;
     }
 
-    private static int countPolarityTransitions(List<Integer> polarities) {
-        if (polarities == null || polarities.size() < 2) {
-            return 0;
-        }
-        int transitions = 0;
-        int prev = 0;
-        for (int p : polarities) {
-            if (p == 0) continue;
-            if (prev != 0 && p != prev) {
-                transitions++;
-            }
-            prev = p;
-        }
-        return transitions;
-    }
-
-    private static double computeZeroModLfHf(List<HrvSnapshotEntity> slices, double baselineLfHf) {
+    private static double computeZeroModLfHfFallback(List<HrvSnapshotEntity> slices, double baselineLfHf) {
         if (slices == null || slices.isEmpty()) {
             return 0.0;
         }
@@ -154,7 +138,7 @@ public class PdfExporter {
         return count > 0 ? (sum / count) : 0.0;
     }
 
-    private static double computeMaxLfHf(List<HrvSnapshotEntity> logSnapshots, boolean[] phaseSlipRows) {
+    private static double computeMaxLfHfFallback(List<HrvSnapshotEntity> logSnapshots, boolean[] phaseSlipRows) {
         if (logSnapshots == null || logSnapshots.isEmpty()) {
             return 0.0;
         }
@@ -185,7 +169,7 @@ public class PdfExporter {
         return hasFallback ? fallbackMax : 0.0;
     }
 
-    private static String formatSpo2Summary(List<DataPoint> trainingPoints, List<DataPoint> testPoints) {
+    private static String formatSpo2SummaryFallback(List<DataPoint> trainingPoints, List<DataPoint> testPoints) {
         List<Integer> values = new ArrayList<>();
         if (trainingPoints != null) {
             for (DataPoint dp : trainingPoints) {
@@ -248,6 +232,7 @@ public class PdfExporter {
                 Double.NaN,
                 0.0,
                 null,
+                null,
                 callback
         );
     }
@@ -290,6 +275,7 @@ public class PdfExporter {
                 sessionRtRt,
                 Double.NaN,
                 0.0,
+                null,
                 null,
                 callback
         );
@@ -334,6 +320,7 @@ public class PdfExporter {
                 sessionRtRt,
                 sessionRtQl,
                 0.0,
+                null,
                 null,
                 callback
         );
@@ -379,6 +366,7 @@ public class PdfExporter {
                 sessionRtRt,
                 sessionRtQl,
                 baselineLfHf,
+                null,
                 null,
                 callback
         );
@@ -426,6 +414,55 @@ public class PdfExporter {
                 sessionRtQl,
                 baselineLfHf,
                 precomputedConclusion,
+                null,
+                callback
+        );
+    }
+
+    public static void generateHrvPdfReport(
+            Context context,
+            String profileName,
+            String workoutMode,
+            int trainingTargetX,
+            long startTime,
+            long endTime,
+            List<HrvSnapshotEntity> snapshots,
+            List<Integer> rawRrList,
+            List<DataPoint> trainingDataPoints,
+            List<DataPoint> testDataPoints,
+            String customDirPath,
+            double pstiScore,
+            double pstiRmssdRatio,
+            List<Double> pstiHistory,
+            List<Double> rtQlHistory,
+            double sessionRtRt,
+            double sessionRtQl,
+            double baselineLfHf,
+            ClinicalConclusionBuilder.ConclusionResult precomputedConclusion,
+            SessionExportManager.PdfReportComputedData computedReportData,
+            PdfExportCallback callback
+    ) {
+        generateHrvPdfReportInternal(
+                context,
+                profileName,
+                workoutMode,
+                trainingTargetX,
+                startTime,
+                endTime,
+                snapshots,
+                rawRrList,
+                trainingDataPoints,
+                testDataPoints,
+                customDirPath,
+                pstiScore,
+                pstiRmssdRatio,
+                pstiHistory,
+                rtQlHistory,
+                sessionRtRt,
+                sessionRtQl,
+                baselineLfHf,
+                precomputedConclusion,
+                computedReportData,
                 callback
         );
     }
@@ -450,6 +487,7 @@ public class PdfExporter {
             double sessionRtQl,
             double baselineLfHf,
             ClinicalConclusionBuilder.ConclusionResult precomputedConclusion,
+            SessionExportManager.PdfReportComputedData computedReportData,
             PdfExportCallback callback
     ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
@@ -460,36 +498,65 @@ public class PdfExporter {
 
         final List<HrvSnapshotEntity> orderedSlices = orderSlicesByDumpIndexAndTime(snapshots);
 
-        double avgRmssd = 0, avgSdnn = 0, avgSi = 0, avgLfHf = 0, avgTp = 0, avgSampEn = 0, avgDfa = 0;
-        int validCount = 0;
-        if (!orderedSlices.isEmpty()) {
-            for (HrvSnapshotEntity s : orderedSlices) {
-                if (s.getBaevskySi() <= 0) continue;
-                avgRmssd += s.getRmssd();
-                avgSdnn += s.getSdnn();
-                avgSi += s.getBaevskySi();
+        final double avgRmssd;
+        final double avgSdnn;
+        final double avgSi;
+        final double avgLfHf;
+        final double avgTp;
+        final double avgSampEn;
+        final double avgDfa;
+        final int validCount;
 
-                double lf = s.getLfPower();
-                double hf = s.getHfPower();
-                double lfHfVal = (lf + hf > 0) ? (2.0 * lf / (lf + hf)) : s.getLfHfRatio();
-                if (lfHfVal < 0) lfHfVal = 0;
-                if (lfHfVal > 2.0) lfHfVal = 2.0;
-                avgLfHf += lfHfVal;
+        if (computedReportData != null && computedReportData.summaryMetrics != null) {
+            ClinicalConclusionBuilder.SessionSummaryMetrics metrics = computedReportData.summaryMetrics;
+            avgRmssd = metrics.avgRmssd;
+            avgSdnn = metrics.avgSdnn;
+            avgSi = metrics.avgSi;
+            avgLfHf = metrics.avgLfHf;
+            avgTp = metrics.avgTp;
+            avgSampEn = metrics.avgSampEn;
+            avgDfa = metrics.avgDfa;
+            validCount = metrics.validSnapshotCount;
+        } else {
+            double sumRmssd = 0, sumSdnn = 0, sumSi = 0, sumLfHf = 0, sumTp = 0, sumSampEn = 0, sumDfa = 0;
+            int count = 0;
+            if (!orderedSlices.isEmpty()) {
+                for (HrvSnapshotEntity s : orderedSlices) {
+                    if (s.getBaevskySi() <= 0) continue;
+                    sumRmssd += s.getRmssd();
+                    sumSdnn += s.getSdnn();
+                    sumSi += s.getBaevskySi();
 
-                avgTp += s.getTotalPower();
-                avgSampEn += s.getSampleEntropy();
-                avgDfa += s.getDfaAlpha1();
-                validCount++;
+                    double lf = s.getLfPower();
+                    double hf = s.getHfPower();
+                    double lfHfVal = (lf + hf > 0) ? (2.0 * lf / (lf + hf)) : s.getLfHfRatio();
+                    if (lfHfVal < 0) lfHfVal = 0;
+                    if (lfHfVal > 2.0) lfHfVal = 2.0;
+                    sumLfHf += lfHfVal;
+
+                    sumTp += s.getTotalPower();
+                    sumSampEn += s.getSampleEntropy();
+                    sumDfa += s.getDfaAlpha1();
+                    count++;
+                }
+                if (count > 0) {
+                    sumRmssd /= count;
+                    sumSdnn /= count;
+                    sumSi /= count;
+                    sumLfHf /= count;
+                    sumTp /= count;
+                    sumSampEn /= count;
+                    sumDfa /= count;
+                }
             }
-            if (validCount > 0) {
-                avgRmssd /= validCount;
-                avgSdnn /= validCount;
-                avgSi /= validCount;
-                avgLfHf /= validCount;
-                avgTp /= validCount;
-                avgSampEn /= validCount;
-                avgDfa /= validCount;
-            }
+            avgRmssd = sumRmssd;
+            avgSdnn = sumSdnn;
+            avgSi = sumSi;
+            avgLfHf = sumLfHf;
+            avgTp = sumTp;
+            avgSampEn = sumSampEn;
+            avgDfa = sumDfa;
+            validCount = count;
         }
 
         // Единое итоговое значение RtRt сессии для сводки отчёта
@@ -513,30 +580,47 @@ public class PdfExporter {
             }
         }
 
-        List<HrvSnapshotEntity> logSnapshots = new ArrayList<>();
-        if (!orderedSlices.isEmpty()) {
-            Set<Integer> processedPstiDumps = new HashSet<>();
-            for (int i = 0; i < orderedSlices.size(); i++) {
-                HrvSnapshotEntity s = orderedSlices.get(i);
-                if (s == null) continue;
-                if (!s.isPstiPhase()) {
-                    if (!s.isMacroDump()) {
-                        logSnapshots.add(s);
-                    }
-                } else {
-                    if (s.isMacroDump()) {
-                        if (!processedPstiDumps.contains(s.getDumpIndex())) {
-                            processedPstiDumps.add(s.getDumpIndex());
-                            logSnapshots.add(s);
+        final List<HrvSnapshotEntity> logSnapshots;
+        final boolean[] phaseSlipRows;
+        final double zeroModLfHf;
+        final double maxLfHf;
+        final String spo2Summary;
+
+        if (computedReportData != null) {
+            logSnapshots = computedReportData.logSnapshots;
+            phaseSlipRows = (computedReportData.phaseSlipRows.length == logSnapshots.size())
+                    ? computedReportData.phaseSlipRows
+                    : computePhaseSlipRowsFallback(logSnapshots);
+            zeroModLfHf = computedReportData.zeroModLfHf;
+            maxLfHf = computedReportData.maxLfHf;
+            spo2Summary = computedReportData.spo2Summary;
+        } else {
+            List<HrvSnapshotEntity> fallbackLogs = new ArrayList<>();
+            if (!orderedSlices.isEmpty()) {
+                Set<Integer> processedPstiDumps = new HashSet<>();
+                for (int i = 0; i < orderedSlices.size(); i++) {
+                    HrvSnapshotEntity s = orderedSlices.get(i);
+                    if (s == null) continue;
+                    if (!s.isPstiPhase()) {
+                        if (!s.isMacroDump()) {
+                            fallbackLogs.add(s);
+                        }
+                    } else {
+                        if (s.isMacroDump()) {
+                            if (!processedPstiDumps.contains(s.getDumpIndex())) {
+                                processedPstiDumps.add(s.getDumpIndex());
+                                fallbackLogs.add(s);
+                            }
                         }
                     }
                 }
             }
+            logSnapshots = fallbackLogs;
+            phaseSlipRows = computePhaseSlipRowsFallback(logSnapshots);
+            zeroModLfHf = computeZeroModLfHfFallback(orderedSlices, baselineLfHf);
+            maxLfHf = computeMaxLfHfFallback(logSnapshots, phaseSlipRows);
+            spo2Summary = formatSpo2SummaryFallback(trainingDataPoints, testDataPoints);
         }
-        boolean[] phaseSlipRows = computePhaseSlipRows(logSnapshots);
-        double zeroModLfHf = computeZeroModLfHf(orderedSlices, baselineLfHf);
-        double maxLfHf = computeMaxLfHf(logSnapshots, phaseSlipRows);
-        String spo2Summary = formatSpo2Summary(trainingDataPoints, testDataPoints);
 
         try {
             int currentPageNumber = 1;
@@ -576,7 +660,9 @@ public class PdfExporter {
             textPaint.setFakeBoldText(true);
             canvas1.drawText("1. Сводные вегетативные показатели и индекс следа (PSTI)", MARGIN, 73, textPaint);
 
-            double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
+            double iaPercent = (computedReportData != null && computedReportData.summaryMetrics != null)
+                    ? computedReportData.summaryMetrics.iaPercent
+                    : Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
             String summaryRtQlDisplay = (!Double.isNaN(sessionRtQl) && !Double.isInfinite(sessionRtQl))
                     ? String.format(Locale.US, "%.2f", Math.max(0.0, sessionRtQl))
                     : "--";
@@ -600,18 +686,20 @@ public class PdfExporter {
             ClinicalConclusionBuilder.ConclusionResult resolvedConclusion = precomputedConclusion;
             if (resolvedConclusion == null) {
                 ClinicalConclusionBuilder.SessionSummaryMetrics fallbackMetrics =
-                        new ClinicalConclusionBuilder.SessionSummaryMetrics(
-                                avgRmssd,
-                                avgSdnn,
-                                avgSi,
-                                avgLfHf,
-                                iaPercent,
-                                avgTp,
-                                avgSampEn,
-                                avgDfa,
-                                pstiScore,
-                                validCount
-                        );
+                        (computedReportData != null && computedReportData.summaryMetrics != null)
+                                ? computedReportData.summaryMetrics
+                                : new ClinicalConclusionBuilder.SessionSummaryMetrics(
+                                        avgRmssd,
+                                        avgSdnn,
+                                        avgSi,
+                                        avgLfHf,
+                                        iaPercent,
+                                        avgTp,
+                                        avgSampEn,
+                                        avgDfa,
+                                        pstiScore,
+                                        validCount
+                                );
                 resolvedConclusion = ClinicalConclusionBuilder.build(fallbackMetrics, null);
             }
             final String statusTitle = resolvedConclusion.title;
@@ -1017,7 +1105,7 @@ public class PdfExporter {
                     HrvSnapshotEntity s = logSnapshots.get(snapshotIdx);
                     boolean isPstiPhase = s.isPstiPhase();
                     boolean isWithoutModRow = isPstiPhase || s.isWithoutModulation();
-                    boolean isPhaseSlip = phaseSlipRows[snapshotIdx];
+                    boolean isPhaseSlip = (snapshotIdx < phaseSlipRows.length) && phaseSlipRows[snapshotIdx];
 
                     boolean isPhaseChanged = (snapshotIdx == 0) || (logSnapshots.get(snapshotIdx - 1).isPstiPhase() != isPstiPhase);
                     boolean isNewPageStart = (rowsOnPage == 0);
