@@ -247,6 +247,7 @@ public class PdfExporter {
                 sessionRtRt,
                 Double.NaN,
                 0.0,
+                null,
                 callback
         );
     }
@@ -289,6 +290,7 @@ public class PdfExporter {
                 sessionRtRt,
                 Double.NaN,
                 0.0,
+                null,
                 callback
         );
     }
@@ -332,6 +334,7 @@ public class PdfExporter {
                 sessionRtRt,
                 sessionRtQl,
                 0.0,
+                null,
                 callback
         );
     }
@@ -376,6 +379,53 @@ public class PdfExporter {
                 sessionRtRt,
                 sessionRtQl,
                 baselineLfHf,
+                null,
+                callback
+        );
+    }
+
+    public static void generateHrvPdfReport(
+            Context context,
+            String profileName,
+            String workoutMode,
+            int trainingTargetX,
+            long startTime,
+            long endTime,
+            List<HrvSnapshotEntity> snapshots,
+            List<Integer> rawRrList,
+            List<DataPoint> trainingDataPoints,
+            List<DataPoint> testDataPoints,
+            String customDirPath,
+            double pstiScore,
+            double pstiRmssdRatio,
+            List<Double> pstiHistory,
+            List<Double> rtQlHistory,
+            double sessionRtRt,
+            double sessionRtQl,
+            double baselineLfHf,
+            ClinicalConclusionBuilder.ConclusionResult precomputedConclusion,
+            PdfExportCallback callback
+    ) {
+        generateHrvPdfReportInternal(
+                context,
+                profileName,
+                workoutMode,
+                trainingTargetX,
+                startTime,
+                endTime,
+                snapshots,
+                rawRrList,
+                trainingDataPoints,
+                testDataPoints,
+                customDirPath,
+                pstiScore,
+                pstiRmssdRatio,
+                pstiHistory,
+                rtQlHistory,
+                sessionRtRt,
+                sessionRtQl,
+                baselineLfHf,
+                precomputedConclusion,
                 callback
         );
     }
@@ -399,6 +449,7 @@ public class PdfExporter {
             double sessionRtRt,
             double sessionRtQl,
             double baselineLfHf,
+            ClinicalConclusionBuilder.ConclusionResult precomputedConclusion,
             PdfExportCallback callback
     ) {
         final double pstiLfHfRatio = pstiRmssdRatio;
@@ -545,39 +596,27 @@ public class PdfExporter {
             drawMetricRow(canvas1, 229, "Общая мощность (TP):", String.format(Locale.US, "%.0f ms²", avgTp), "Суммарный вегетативный резерв");
             drawMetricRow(canvas1, 242, "SpO2 (Med/Min/Max):", spo2Summary, "Единый срез оксигенации по сессии");
 
-            String statusTitle, statusDesc;
-            int statusColor;
-            boolean lowRmssd = (avgRmssd > 0.0 && avgRmssd < 20.0);
-            boolean noModulation = (iaPercent < 5.0 && avgLfHf < 1.05);
-            boolean machineOrLowVar = lowRmssd || (avgSdnn > 0.0 && avgSdnn < 25.0 && avgSi >= 500.0);
-
-            if (machineOrLowVar && noModulation) {
-                if (avgSi >= 1500.0) {
-                    statusTitle = "ЖЁСТКАЯ МОБИЛИЗАЦИЯ (Ригидный ритм / «машинный» профиль)";
-                    statusDesc = "Признаки жёсткой мобилизации и высокой ригидности ритма на фоне отсутствия модуляции. Указывает на выраженный стресс, переутомление или недомогание (вирусное недомогание/простуда, физическое утомление, сонливость); при включении модуляции ожидается переход в когерентность.";
-                    statusColor = Color.parseColor("#991B1B");
-                } else {
-                    statusTitle = "ПОВЫШЕННОЕ НАПРЯЖЕНИЕ (Сниженная вариабельность / стресс или недомогание)";
-                    statusDesc = "Состояние повышенного напряжения регуляторных систем при низком RMSSD и отсутствии модуляции. Может отражать стресс, переутомление или начальное недомогание; при включении модуляции возможен переход в когерентность.";
-                    statusColor = Color.parseColor("#B45309");
-                }
-            } else if (avgSi < 50) {
-                statusTitle = "ВАГОТОНИЯ (Парасимпатическое преобладание)";
-                statusDesc = "Выраженное преобладание парасимпатического отдела. Организм находится в зоне глубокого восстановления, отдыха или спортивной брадикардии.";
-                statusColor = Color.parseColor("#047857");
-            } else if (avgSi <= 150) {
-                statusTitle = "НОРМА (Сбалансированная вегетативная регуляция)";
-                statusDesc = "Оптимальный уровень адаптационных резервов. Вегетативная нервная система сбалансирована, нагрузка переносится гармонично.";
-                statusColor = Color.parseColor("#0284C7");
-            } else if (avgSi <= 500) {
-                statusTitle = "УМЕРЕННЫЙ СТРЕСС / СИМПАТИКОТОНИЯ";
-                statusDesc = "Преобладание симпатического тонуса. Указывает на мобилизацию ресурсов, активную работу, умеренную нагрузку или начальную фазу утомления.";
-                statusColor = Color.parseColor("#B45309");
-            } else {
-                statusTitle = "ВЫРАЖЕННОЕ ПЕРЕНАПРЯЖЕНИЕ / СТРЕСС";
-                statusDesc = "Резкое снижение адаптационного потенциала, перенапряжение регуляторных систем. Рекомендован отдых, контроль нагрузки и пауза для восстановления.";
-                statusColor = Color.parseColor("#B91C1C");
+            // Единый источник статуса блока 1 и заключения блока 7
+            ClinicalConclusionBuilder.ConclusionResult resolvedConclusion = precomputedConclusion;
+            if (resolvedConclusion == null) {
+                ClinicalConclusionBuilder.SessionSummaryMetrics fallbackMetrics =
+                        new ClinicalConclusionBuilder.SessionSummaryMetrics(
+                                avgRmssd,
+                                avgSdnn,
+                                avgSi,
+                                avgLfHf,
+                                iaPercent,
+                                avgTp,
+                                avgSampEn,
+                                avgDfa,
+                                pstiScore,
+                                validCount
+                        );
+                resolvedConclusion = ClinicalConclusionBuilder.build(fallbackMetrics, null);
             }
+            final String statusTitle = resolvedConclusion.title;
+            final String statusDesc = resolvedConclusion.description;
+            final int statusColor = Color.parseColor(resolvedConclusion.colorHex);
 
             // Строка статуса состояния в рамке — в нижней части блока 1 без заголовка
             int markerTop = 249;
