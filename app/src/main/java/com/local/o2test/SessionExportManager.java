@@ -22,10 +22,12 @@ import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -43,6 +45,35 @@ public class SessionExportManager {
         // Опциональный колбэк завершения экспорта (CSV + БД + PDF);
         // default-реализация сохраняет обратную совместимость с остальными вызывающими классами.
         default void onExportFinished(boolean success) {
+        }
+    }
+
+    /**
+     * Единый контейнер предвычисленных сводных метрик и разметки лога для PDF-отчёта.
+     * Позволяет выполнить все расчёты в фоновом потоке БД до вызова отрисовки.
+     */
+    public static final class PdfReportComputedData {
+        public final ClinicalConclusionBuilder.SessionSummaryMetrics summaryMetrics;
+        public final double zeroModLfHf;
+        public final double maxLfHf;
+        public final String spo2Summary;
+        public final List<HrvSnapshotEntity> logSnapshots;
+        public final boolean[] phaseSlipRows;
+
+        public PdfReportComputedData(
+                ClinicalConclusionBuilder.SessionSummaryMetrics summaryMetrics,
+                double zeroModLfHf,
+                double maxLfHf,
+                String spo2Summary,
+                List<HrvSnapshotEntity> logSnapshots,
+                boolean[] phaseSlipRows
+        ) {
+            this.summaryMetrics = summaryMetrics;
+            this.zeroModLfHf = zeroModLfHf;
+            this.maxLfHf = maxLfHf;
+            this.spo2Summary = spo2Summary;
+            this.logSnapshots = logSnapshots != null ? logSnapshots : new ArrayList<>();
+            this.phaseSlipRows = phaseSlipRows != null ? phaseSlipRows : new boolean[0];
         }
     }
 
@@ -346,9 +377,16 @@ public class SessionExportManager {
 
                 final List<HrvSnapshotEntity> reportSnapshots = groupAndSortSlicesByDumpIndexAndTime(rawReportSnapshots);
 
-                // Единый расчёт сводных агрегатов и клинического заключения в фоновом потоке БД
+                // Единый расчёт сводных агрегатов, данных отчёта и клинического заключения в фоновом потоке БД
+                final PdfReportComputedData computedReportData = computePdfReportData(
+                        reportSnapshots,
+                        trainingPoints,
+                        testPoints,
+                        lastPstiScore,
+                        baselineLfHf
+                );
                 final ClinicalConclusionBuilder.SessionSummaryMetrics summaryMetrics =
-                        computeSessionSummaryMetrics(reportSnapshots, lastPstiScore);
+                        computedReportData.summaryMetrics;
                 final ClinicalConclusionBuilder.ConclusionResult conclusionResult =
                         ClinicalConclusionBuilder.build(summaryMetrics, null);
 
@@ -489,6 +527,7 @@ public class SessionExportManager {
                         persistedSessionRtQl,
                         baselineLfHf,
                         conclusionResult,
+                        computedReportData,
                         new PdfExporter.PdfExportCallback() {
                             @Override
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
@@ -521,6 +560,170 @@ public class SessionExportManager {
                 }
             }
         });
+    }
+
+    private static PdfReportComputedData computePdfReportData(
+            List<HrvSnapshotEntity> orderedSlices,
+            List<DataPoint> trainingPoints,
+            List<DataPoint> testPoints,
+            double pstiScore,
+            double baselineLfHf
+    ) {
+        ClinicalConclusionBuilder.SessionSummaryMetrics summaryMetrics =
+                computeSessionSummaryMetrics(orderedSlices, pstiScore);
+        List<HrvSnapshotEntity> logSnapshots = buildReportLogSnapshots(orderedSlices);
+        boolean[] phaseSlipRows = computePhaseSlipRows(logSnapshots);
+        double zeroModLfHf = computeZeroModLfHf(orderedSlices, baselineLfHf);
+        double maxLfHf = computeMaxLfHf(logSnapshots, phaseSlipRows);
+        String spo2Summary = formatSpo2Summary(trainingPoints, testPoints);
+
+        return new PdfReportComputedData(
+                summaryMetrics,
+                zeroModLfHf,
+                maxLfHf,
+                spo2Summary,
+                logSnapshots,
+                phaseSlipRows
+        );
+    }
+
+    private static List<HrvSnapshotEntity> buildReportLogSnapshots(List<HrvSnapshotEntity> orderedSlices) {
+        List<HrvSnapshotEntity> logSnapshots = new ArrayList<>();
+        if (orderedSlices == null || orderedSlices.isEmpty()) {
+            return logSnapshots;
+        }
+        Set<Integer> processedPstiDumps = new HashSet<>();
+        for (int i = 0; i < orderedSlices.size(); i++) {
+            HrvSnapshotEntity s = orderedSlices.get(i);
+            if (s == null) continue;
+            if (!s.isPstiPhase()) {
+                if (!s.isMacroDump()) {
+                    logSnapshots.add(s);
+                }
+            } else {
+                if (s.isMacroDump()) {
+                    if (!processedPstiDumps.contains(s.getDumpIndex())) {
+                        processedPstiDumps.add(s.getDumpIndex());
+                        logSnapshots.add(s);
+                    }
+                }
+            }
+        }
+        return logSnapshots;
+    }
+
+    private static boolean[] computePhaseSlipRows(List<HrvSnapshotEntity> logSnapshots) {
+        int count = (logSnapshots != null) ? logSnapshots.size() : 0;
+        boolean[] phaseSlipRows = new boolean[count];
+        if (count < 2) {
+            return phaseSlipRows;
+        }
+
+        int[] polarities = new int[count];
+        boolean[] activeModulation = new boolean[count];
+        for (int i = 0; i < count; i++) {
+            HrvSnapshotEntity s = logSnapshots.get(i);
+            if (s == null) continue;
+            boolean isWithoutModRow = s.isPstiPhase() || s.isWithoutModulation();
+            activeModulation[i] = !isWithoutModRow;
+            if (!isWithoutModRow) {
+                polarities[i] = resolveCtPolarity(s.getCtp(), s.getCtd());
+            }
+        }
+
+        for (int i = 0; i < count - 1; i++) {
+            if (!activeModulation[i] || !activeModulation[i + 1]) {
+                continue;
+            }
+            int prevPol = polarities[i];
+            int nextPol = polarities[i + 1];
+            if ((prevPol == 1 && nextPol == -1) || (prevPol == -1 && nextPol == 1)) {
+                phaseSlipRows[i] = true;
+                phaseSlipRows[i + 1] = true;
+            }
+        }
+        return phaseSlipRows;
+    }
+
+    private static double computeZeroModLfHf(List<HrvSnapshotEntity> slices, double baselineLfHf) {
+        if (slices == null || slices.isEmpty()) {
+            return 0.0;
+        }
+        boolean hasBaseline = !Double.isNaN(baselineLfHf) && !Double.isInfinite(baselineLfHf) && baselineLfHf > 0.0;
+        double sum = 0.0;
+        int count = 0;
+
+        for (HrvSnapshotEntity s : slices) {
+            if (s == null) continue;
+            boolean noMod = s.isWithoutModulation() || s.isPstiPhase();
+            if (!noMod) continue;
+
+            double val = s.getLfHfRatio();
+            if (Double.isNaN(val) || Double.isInfinite(val) || val < 0.0) continue;
+
+            if (s.isPstiPhase() && hasBaseline && val > baselineLfHf) {
+                continue;
+            }
+            sum += val;
+            count++;
+        }
+        return count > 0 ? (sum / count) : 0.0;
+    }
+
+    private static double computeMaxLfHf(List<HrvSnapshotEntity> logSnapshots, boolean[] phaseSlipRows) {
+        if (logSnapshots == null || logSnapshots.isEmpty()) {
+            return 0.0;
+        }
+        double slipMax = Double.NEGATIVE_INFINITY;
+        boolean hasSlip = false;
+        double fallbackMax = Double.NEGATIVE_INFINITY;
+        boolean hasFallback = false;
+
+        for (int i = 0; i < logSnapshots.size(); i++) {
+            HrvSnapshotEntity s = logSnapshots.get(i);
+            if (s == null || s.isPstiPhase() || s.isMacroDump()) continue;
+
+            double val = s.getLfHfRatio();
+            if (Double.isNaN(val) || Double.isInfinite(val) || val < 0.0) continue;
+
+            if (!hasFallback || val > fallbackMax) {
+                fallbackMax = val;
+                hasFallback = true;
+            }
+            if (phaseSlipRows != null && i < phaseSlipRows.length && phaseSlipRows[i]) {
+                if (!hasSlip || val > slipMax) {
+                    slipMax = val;
+                    hasSlip = true;
+                }
+            }
+        }
+        if (hasSlip) return slipMax;
+        return hasFallback ? fallbackMax : 0.0;
+    }
+
+    private static String formatSpo2Summary(List<DataPoint> trainingPoints, List<DataPoint> testPoints) {
+        List<Integer> values = new ArrayList<>();
+        if (trainingPoints != null) {
+            for (DataPoint dp : trainingPoints) {
+                if (dp != null && dp.spo2 > 0) values.add(dp.spo2);
+            }
+        }
+        if (testPoints != null) {
+            for (DataPoint dp : testPoints) {
+                if (dp != null && dp.spo2 > 0) values.add(dp.spo2);
+            }
+        }
+        if (values.isEmpty()) {
+            return "-- / -- / --";
+        }
+        Collections.sort(values);
+        int min = values.get(0);
+        int max = values.get(values.size() - 1);
+        int mid = values.size() / 2;
+        double median = (values.size() % 2 == 0)
+                ? (values.get(mid - 1) + values.get(mid)) / 2.0
+                : values.get(mid);
+        return String.format(Locale.US, "%.1f%% / %d%% / %d%%", median, min, max);
     }
 
     private static ClinicalConclusionBuilder.SessionSummaryMetrics computeSessionSummaryMetrics(
