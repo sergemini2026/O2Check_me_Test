@@ -579,81 +579,87 @@ public class PdfExporter {
                 statusColor = Color.parseColor("#B91C1C");
             }
 
-            // Деление остатка страницы 1 пополам между Блоком 2 и Блоком 3
-            int block2Top = 258;
+            List<HrvSnapshotEntity> dumpSnapshots = new ArrayList<>();
+            for (HrvSnapshotEntity s : orderedSlices) {
+                if (s.isMacroDump()) {
+                    dumpSnapshots.add(s);
+                }
+            }
+
+            List<DataPoint> allPoints = new ArrayList<>();
+            if (trainingDataPoints != null) allPoints.addAll(trainingDataPoints);
+            if (testDataPoints != null) allPoints.addAll(testDataPoints);
+
+            // Компактная компоновка страницы 1: Блок 2 + Блок 3 + первый график тренировочной сессии (дамп #1)
             int bottomLimit = PAGE_HEIGHT - MARGIN;
-            int remainingHeight = bottomLimit - block2Top;
-            int halfHeight = remainingHeight / 2;
+            int firstDumpReserveHeight = !dumpSnapshots.isEmpty() ? 162 : 0;
+            int blocks2And3Bottom = bottomLimit - firstDumpReserveHeight;
 
-            // Верхняя половина — Блок 2: маркер статуса + гистограмма RR
-            textPaint.setTextSize(11f);
-            textPaint.setFakeBoldText(true);
-            textPaint.setColor(Color.parseColor("#0F172A"));
-            canvas1.drawText("2. Статус состояния", MARGIN, block2Top, textPaint);
-
-            int markerTop = block2Top + 6;
-            int markerBottom = markerTop + 22;
+            int block2Top = 254;
+            int block2Height = 96;
+            int markerTop = block2Top + 5;
+            int markerBottom = markerTop + 19;
             fillPaint.setColor(Color.parseColor("#F8FAFC"));
             canvas1.drawRect(MARGIN, markerTop, PAGE_WIDTH - MARGIN, markerBottom, fillPaint);
             strokePaint.setColor(statusColor);
             strokePaint.setStrokeWidth(1f);
             canvas1.drawRect(MARGIN, markerTop, PAGE_WIDTH - MARGIN, markerBottom, strokePaint);
 
+            textPaint.setTextSize(10.5f);
+            textPaint.setFakeBoldText(true);
+            textPaint.setColor(Color.parseColor("#0F172A"));
+            canvas1.drawText("2. Статус состояния", MARGIN, block2Top, textPaint);
+
             TextPaint titlePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-            titlePaint.setTextSize(9.5f);
+            titlePaint.setTextSize(9.0f);
             titlePaint.setFakeBoldText(true);
             titlePaint.setColor(statusColor);
 
             canvas1.save();
-            canvas1.translate(MARGIN + 10, markerTop + 4);
-            StaticLayout.Builder.obtain(statusTitle, 0, statusTitle.length(), titlePaint, PAGE_WIDTH - 2 * MARGIN - 20)
+            canvas1.translate(MARGIN + 8, markerTop + 3);
+            StaticLayout.Builder.obtain(statusTitle, 0, statusTitle.length(), titlePaint, PAGE_WIDTH - 2 * MARGIN - 16)
                     .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvas1);
             canvas1.restore();
 
-            int captionHeight = 16;
-            int histTop = markerBottom + 6;
-            int histBottom = block2Top + halfHeight - captionHeight - 4;
-            int histHeight = Math.max(48, histBottom - histTop);
+            int histTop = markerBottom + 4;
+            int histHeight = Math.max(42, (block2Top + block2Height) - histTop - 16);
             drawHistogram(canvas1, rawRrList, MARGIN, histTop, PAGE_WIDTH - 2 * MARGIN, histHeight,
-                    Color.parseColor("#DC2626"), "Гистограмма RR-интервалов (мс) — распределение ритма");
+                    Color.parseColor("#DC2626"), "Гистограмма RR-интервалов (мс)");
 
             TextPaint histExpPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-            histExpPaint.setTextSize(7.5f);
+            histExpPaint.setTextSize(7.2f);
             histExpPaint.setColor(Color.parseColor("#334155"));
-            String histLine = "Ширина и форма: Широкое основание («колокол») говорит о высокой вариабельности. Узкий, высокий пик — о ригидности ритма.";
-            canvas1.save();
-            canvas1.translate(MARGIN, histTop + histHeight + 3);
-            StaticLayout.Builder.obtain(histLine, 0, histLine.length(), histExpPaint, PAGE_WIDTH - 2 * MARGIN)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).build().draw(canvas1);
-            canvas1.restore();
+            String histLine = "Ширина и форма: широкое основание — высокая вариабельность; узкий пик — ригидность.";
+            canvas1.drawText(histLine, MARGIN, histTop + histHeight + 10, histExpPaint);
 
-            // Нижняя половина — Блок 3: сдвоенная гистограмма RtQl / PSTI
-            int block3Top = block2Top + halfHeight + 8;
+            // Блок 3: компактная сдвоенная гистограмма RtQl / PSTI
+            int block3Top = block2Top + block2Height + 8;
             textPaint.setColor(Color.parseColor("#0F172A"));
-            textPaint.setTextSize(11f);
+            textPaint.setTextSize(10.5f);
             textPaint.setFakeBoldText(true);
             canvas1.drawText("3. Динамика RtQl и PSTI по сессиям", MARGIN, block3Top, textPaint);
 
-            int currentY = block3Top + 14;
-            int block3AvailableHeight = Math.max(70, bottomLimit - currentY - 6);
+            int currentY = block3Top + 12;
+            int block3AvailableHeight = Math.max(54, blocks2And3Bottom - currentY - 6);
 
             int pstiCount = (pstiHistory != null) ? pstiHistory.size() : 0;
             int rtQlCount = (rtQlHistory != null) ? rtQlHistory.size() : 0;
             int totalSessions = Math.max(pstiCount, rtQlCount);
 
             if (totalSessions == 0) {
-                textPaint.setTextSize(9.5f);
+                textPaint.setTextSize(9.0f);
                 textPaint.setFakeBoldText(false);
                 textPaint.setColor(Color.parseColor("#64748B"));
-                canvas1.drawText("Нет данных RtQl и PSTI по предшествующим сессиям.", MARGIN, currentY + 12, textPaint);
+                canvas1.drawText("Нет данных RtQl и PSTI по предшествующим сессиям.", MARGIN, currentY + 11, textPaint);
+                currentY += 20;
             } else {
                 int itemsPerRow = 15;
                 int rowsCount = (int) Math.ceil((double) totalSessions / itemsPerRow);
-                int rowGap = 8;
-                int rowHeight = Math.max(54, (block3AvailableHeight - (rowsCount - 1) * rowGap) / Math.max(1, rowsCount));
+                int rowGap = 5;
+                int rowHeight = Math.max(46, Math.min(82, (block3AvailableHeight - (rowsCount - 1) * rowGap) / Math.max(1, rowsCount)));
 
                 for (int r = 0; r < rowsCount; r++) {
-                    if (currentY + rowHeight > bottomLimit) {
+                    if (currentY + rowHeight > blocks2And3Bottom) {
                         break;
                     }
                     int subStart = r * itemsPerRow;
@@ -689,15 +695,74 @@ public class PdfExporter {
                 }
             }
 
-            List<HrvSnapshotEntity> dumpSnapshots = new ArrayList<>();
-            for (HrvSnapshotEntity s : orderedSlices) {
-                if (s.isMacroDump()) {
-                    dumpSnapshots.add(s);
+            // Первый график тренировочной сессии (дамп #1) на странице 1
+            int nextDumpIndexToRender = 0;
+            if (!dumpSnapshots.isEmpty()) {
+                int dump1Top = Math.max(currentY + 4, blocks2And3Bottom);
+                if (dump1Top + 148 <= bottomLimit) {
+                    textPaint.setColor(Color.parseColor("#0F172A"));
+                    textPaint.setTextSize(10.5f);
+                    textPaint.setFakeBoldText(true);
+                    canvas1.drawText("4. Динамика SpO2 и ЧСС по дампам сессии (макро-уровень)", MARGIN, dump1Top + 10, textPaint);
+
+                    HrvSnapshotEntity snapshot0 = dumpSnapshots.get(0);
+                    long dumpEndTime0 = snapshot0.getTimestamp();
+                    long dumpStartTime0 = safeStartTime > 0 ? safeStartTime : (dumpEndTime0 - 300000L);
+                    if (dumpStartTime0 > dumpEndTime0) {
+                        dumpStartTime0 = dumpEndTime0;
+                    }
+
+                    List<DataPoint> dumpPoints0 = new ArrayList<>();
+                    for (DataPoint dp : allPoints) {
+                        long dpTime = dp.getTimestamp();
+                        if (dpTime >= dumpStartTime0 && dpTime <= dumpEndTime0) {
+                            dumpPoints0.add(dp);
+                        }
+                    }
+
+                    String phaseStr0 = snapshot0.isPstiPhase() ? "Тест PSTI" : "Тренировка";
+                    String headerTitle0 = snapshot0.isPstiPhase()
+                            ? String.format(Locale.US, "Дамп #%d (Тест PSTI) | %s | Фаза: %s",
+                                    snapshot0.getDumpIndex(), workoutMode, phaseStr0)
+                            : String.format(Locale.US, "Дамп #%d (Тренировка) | Блок %d/%d | %s | Фаза: %s",
+                                    snapshot0.getDumpIndex(), snapshot0.getBlockNumber(), trainingTargetX, workoutMode, phaseStr0);
+
+                    int chartY0 = dump1Top + 16;
+                    drawOxygenationChart(canvas1, dumpPoints0, MARGIN, chartY0, PAGE_WIDTH - 2 * MARGIN, 36,
+                            Color.parseColor("#0284C7"), headerTitle0 + " — SpO2 (%)", dumpStartTime0, dumpEndTime0);
+                    chartY0 += 40;
+
+                    drawHeartRateChart(canvas1, dumpPoints0, MARGIN, chartY0, PAGE_WIDTH - 2 * MARGIN, 72,
+                            Color.parseColor("#10B981"), "ЧСС (HR, уд/мин)", dumpStartTime0, dumpEndTime0);
+                    chartY0 += 82;
+
+                    SimpleDateFormat timeFmt0 = new SimpleDateFormat("HH:mm:ss", Locale.US);
+                    double lf0 = snapshot0.getLfPower();
+                    double hf0 = snapshot0.getHfPower();
+                    double lfHfVal0 = (lf0 + hf0 > 0) ? (2.0 * lf0 / (lf0 + hf0)) : snapshot0.getLfHfRatio();
+                    double iaPct0 = Math.max(0.0, Math.min(100.0, (lfHfVal0 - 1.0) * 100.0));
+                    float modSec0 = snapshot0.getModulationSec() > 0 ? snapshot0.getModulationSec() : 10.0f;
+
+                    String snapshotLine0 = String.format(Locale.US,
+                            "[%s] RMSSD:%.1f | SDNN:%.1f | SI:%.1f | IA:%.0f%% | LF/HF:%.2f | TP:%.0f | SampEn:%.2f | DFA:%.2f | T:%.1fс",
+                            timeFmt0.format(new Date(snapshot0.getTimestamp())), snapshot0.getRmssd(), snapshot0.getSdnn(),
+                            snapshot0.getBaevskySi(), iaPct0, snapshot0.getLfHfRatio(), snapshot0.getTotalPower(),
+                            snapshot0.getSampleEntropy(), snapshot0.getDfaAlpha1(), modSec0);
+
+                    fillPaint.setColor(Color.parseColor("#F1F5F9"));
+                    canvas1.drawRect(MARGIN, chartY0, PAGE_WIDTH - MARGIN, chartY0 + 13, fillPaint);
+
+                    textPaint.setTextSize(7.3f);
+                    textPaint.setFakeBoldText(true);
+                    textPaint.setColor(Color.parseColor("#0F172A"));
+                    canvas1.drawText(snapshotLine0, MARGIN + 4, chartY0 + 9, textPaint);
+
+                    nextDumpIndexToRender = 1;
                 }
             }
 
-            // Принудительный старт Блока 4 с новой страницы
-            if (!dumpSnapshots.isEmpty()) {
+            // Остальные дампы блока 4 — с новой страницы
+            if (nextDumpIndexToRender < dumpSnapshots.size()) {
                 document.finishPage(page1);
                 PdfDocument.PageInfo pageInfoMacro = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
                 page1 = document.startPage(pageInfoMacro);
@@ -708,14 +773,10 @@ public class PdfExporter {
                 textPaint.setColor(Color.parseColor("#0F172A"));
                 textPaint.setTextSize(11f);
                 textPaint.setFakeBoldText(true);
-                canvas1.drawText("4. Динамика SpO2 и ЧСС по дампам сессии (макро-уровень)", MARGIN, currentY, textPaint);
+                canvas1.drawText("4. Динамика SpO2 и ЧСС по дампам сессии (продолжение)", MARGIN, currentY, textPaint);
                 currentY += 15;
 
-                List<DataPoint> allPoints = new ArrayList<>();
-                if (trainingDataPoints != null) allPoints.addAll(trainingDataPoints);
-                if (testDataPoints != null) allPoints.addAll(testDataPoints);
-
-                for (int d = 0; d < dumpSnapshots.size(); d++) {
+                for (int d = nextDumpIndexToRender; d < dumpSnapshots.size(); d++) {
                     if (currentY + 225 > PAGE_HEIGHT - MARGIN) {
                         document.finishPage(page1);
                         PdfDocument.PageInfo pageInfoN = new PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, currentPageNumber++).create();
@@ -733,12 +794,9 @@ public class PdfExporter {
                     String phaseStr = isPstiPhase ? "Тест PSTI" : "Тренировка";
 
                     long dumpEndTime = snapshot.getTimestamp();
-                    long dumpStartTime;
-                    if (d > 0) {
-                        dumpStartTime = dumpSnapshots.get(d - 1).getTimestamp();
-                    } else {
-                        dumpStartTime = safeStartTime > 0 ? safeStartTime : (dumpEndTime - 300000L);
-                    }
+                    long dumpStartTime = (d > 0)
+                            ? dumpSnapshots.get(d - 1).getTimestamp()
+                            : (safeStartTime > 0 ? safeStartTime : (dumpEndTime - 300000L));
                     if (dumpStartTime > dumpEndTime) {
                         dumpStartTime = dumpEndTime;
                     }
@@ -751,14 +809,11 @@ public class PdfExporter {
                         }
                     }
 
-                    String headerTitle;
-                    if (isPstiPhase) {
-                        headerTitle = String.format(Locale.US, "Дамп #%d (Тест PSTI) | %s | Фаза: %s",
-                                dumpIdx, workoutMode, phaseStr);
-                    } else {
-                        headerTitle = String.format(Locale.US, "Дамп #%d (Тренировка) | Блок %d/%d | %s | Фаза: %s",
-                                dumpIdx, blockNumber, trainingTargetX, workoutMode, phaseStr);
-                    }
+                    String headerTitle = isPstiPhase
+                            ? String.format(Locale.US, "Дамп #%d (Тест PSTI) | %s | Фаза: %s",
+                                    dumpIdx, workoutMode, phaseStr)
+                            : String.format(Locale.US, "Дамп #%d (Тренировка) | Блок %d/%d | %s | Фаза: %s",
+                                    dumpIdx, blockNumber, trainingTargetX, workoutMode, phaseStr);
 
                     drawOxygenationChart(canvas1, dumpPoints, MARGIN, currentY, PAGE_WIDTH - 2 * MARGIN, 45, Color.parseColor("#0284C7"), headerTitle + " — SpO2 (%)", dumpStartTime, dumpEndTime);
                     currentY += 50;
@@ -886,7 +941,6 @@ public class PdfExporter {
                 textPaint.setFakeBoldText(true);
                 textPaint.setColor(Color.parseColor("#0F172A"));
 
-                // Уплотнённая сетка колонок в пределах MARGIN..PAGE_WIDTH-MARGIN (40..555)
                 canvasN.drawText("Время", MARGIN, startY, textPaint);
                 canvasN.drawText("RMSSD", MARGIN + 38, startY, textPaint);
                 canvasN.drawText("SDNN", MARGIN + 70, startY, textPaint);
@@ -1251,7 +1305,6 @@ public class PdfExporter {
         );
         if (count == 0) return;
 
-        // 1 макро-дамп = 300 RR = 6 микросрезов по 50 RR -> максимум 5 переходов полярности
         final double RTQL_MAX_TRANSITIONS_PER_DUMP = 5.0;
         final double PSTI_MAX_VAL = 100.0;
 
@@ -1274,7 +1327,6 @@ public class PdfExporter {
             float barW = Math.max(1.5f, (slotRight - slotLeft - gapInner) / 2.0f);
             float baseY = plotTop + plotHeight;
 
-            // Левый столбец: RtQl (розовый, шкала 0..5 -> 1.0 = 20%, 2.0 = 40%, ..., 5.0 = 100%)
             Double rtRaw = (subRtQl != null && i < subRtQl.size()) ? subRtQl.get(i) : null;
             double rtVal = (rtRaw == null || Double.isNaN(rtRaw) || Double.isInfinite(rtRaw))
                     ? 0.0
@@ -1286,7 +1338,6 @@ public class PdfExporter {
             fillPaint.setColor(Color.parseColor("#EC4899"));
             canvas.drawRect(rtLeft, baseY - rtH, rtRight, baseY, fillPaint);
 
-            // Правый столбец: PSTI (шкала 0..100, исходная цветовая логика роста/равенства/спада)
             Double pstiRaw = (subPsti != null && i < subPsti.size()) ? subPsti.get(i) : null;
             double pstiVal = (pstiRaw == null || Double.isNaN(pstiRaw) || Double.isInfinite(pstiRaw))
                     ? 0.0
