@@ -299,6 +299,18 @@ public class SessionExportManager {
 
                 final List<HrvSnapshotEntity> reportSnapshots = groupAndSortSlicesByDumpIndexAndTime(rawReportSnapshots);
 
+                // Единый расчёт сводных агрегатов и клинического заключения в фоновом потоке БД
+                final ClinicalConclusionBuilder.SessionSummaryMetrics summaryMetrics =
+                        computeSessionSummaryMetrics(reportSnapshots, lastPstiScore);
+                final ClinicalConclusionBuilder.ConclusionResult conclusionResult =
+                        ClinicalConclusionBuilder.build(summaryMetrics, null);
+
+                if (DEBUG) {
+                    Log.d(TAG, String.format(Locale.US,
+                            "[EXPORT_MANAGER] Заключение (%s): %s",
+                            conclusionResult.source.name(), conclusionResult.title));
+                }
+
                 List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
 
                 double computedRawRtRt = Double.NaN;
@@ -429,6 +441,8 @@ public class SessionExportManager {
                         rtQlHistory,
                         finalRtRt,
                         persistedSessionRtQl,
+                        baselineLfHf,
+                        conclusionResult,
                         new PdfExporter.PdfExportCallback() {
                             @Override
                             public void onSuccess(String pdfFilePath, String fileNamePdf) {
@@ -461,6 +475,64 @@ public class SessionExportManager {
                 }
             }
         });
+    }
+
+    private static ClinicalConclusionBuilder.SessionSummaryMetrics computeSessionSummaryMetrics(
+            List<HrvSnapshotEntity> orderedSlices,
+            double pstiScore
+    ) {
+        double avgRmssd = 0.0;
+        double avgSdnn = 0.0;
+        double avgSi = 0.0;
+        double avgLfHf = 0.0;
+        double avgTp = 0.0;
+        double avgSampEn = 0.0;
+        double avgDfa = 0.0;
+        int validCount = 0;
+
+        if (orderedSlices != null && !orderedSlices.isEmpty()) {
+            for (HrvSnapshotEntity s : orderedSlices) {
+                if (s == null || s.getBaevskySi() <= 0) continue;
+                avgRmssd += s.getRmssd();
+                avgSdnn += s.getSdnn();
+                avgSi += s.getBaevskySi();
+
+                double lf = s.getLfPower();
+                double hf = s.getHfPower();
+                double lfHfVal = (lf + hf > 0) ? (2.0 * lf / (lf + hf)) : s.getLfHfRatio();
+                if (lfHfVal < 0) lfHfVal = 0;
+                if (lfHfVal > 2.0) lfHfVal = 2.0;
+                avgLfHf += lfHfVal;
+
+                avgTp += s.getTotalPower();
+                avgSampEn += s.getSampleEntropy();
+                avgDfa += s.getDfaAlpha1();
+                validCount++;
+            }
+            if (validCount > 0) {
+                avgRmssd /= validCount;
+                avgSdnn /= validCount;
+                avgSi /= validCount;
+                avgLfHf /= validCount;
+                avgTp /= validCount;
+                avgSampEn /= validCount;
+                avgDfa /= validCount;
+            }
+        }
+
+        double iaPercent = Math.max(0.0, Math.min(100.0, (avgLfHf - 1.0) * 100.0));
+        return new ClinicalConclusionBuilder.SessionSummaryMetrics(
+                avgRmssd,
+                avgSdnn,
+                avgSi,
+                avgLfHf,
+                iaPercent,
+                avgTp,
+                avgSampEn,
+                avgDfa,
+                pstiScore,
+                validCount
+        );
     }
 
     private static List<HrvSnapshotEntity> groupAndSortSlicesByDumpIndexAndTime(List<HrvSnapshotEntity> source) {
