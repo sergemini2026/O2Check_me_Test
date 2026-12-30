@@ -63,6 +63,53 @@ public class SessionExportManager {
         return String.format(Locale.US, "%.2f", directValue);
     }
 
+    private static int resolveCtPolarity(double ctp, double ctd) {
+        if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
+            return 0;
+        }
+        double ctpRounded = Math.round(ctp * 100.0) / 100.0;
+        double ctdRounded = Math.round(ctd * 100.0) / 100.0;
+        if (ctpRounded > 0.0 && ctdRounded > 0.0) {
+            return 1;
+        }
+        if (ctpRounded < 0.0 && ctdRounded < 0.0) {
+            return -1;
+        }
+        return 0;
+    }
+
+    private static double computeSessionRtQlFromSnapshots(List<HrvSnapshotEntity> snapshots) {
+        if (snapshots == null || snapshots.isEmpty()) {
+            return 0.0;
+        }
+
+        int modulatedSlicesCount = 0;
+        int transitions = 0;
+        int prevPolarity = 0;
+
+        for (HrvSnapshotEntity s : snapshots) {
+            if (s == null || s.isPstiPhase() || s.isMacroDump() || s.isWithoutModulation()) {
+                continue;
+            }
+            modulatedSlicesCount++;
+
+            int pol = resolveCtPolarity(s.getCtp(), s.getCtd());
+            if (pol != 0 && prevPolarity != 0 && pol != prevPolarity) {
+                transitions++;
+            }
+            if (pol != 0) {
+                prevPolarity = pol;
+            }
+        }
+
+        if (transitions == 0 || modulatedSlicesCount <= 0) {
+            return 0.0;
+        }
+
+        double dumpsCount = modulatedSlicesCount / 6.0;
+        return transitions / dumpsCount;
+    }
+
     private static SpannableString getCenteredTitle(String title) {
         SpannableString s = new SpannableString(title);
         s.setSpan(new AlignmentSpan.Standard(Layout.Alignment.ALIGN_CENTER), 0, s.length(), 0);
@@ -337,14 +384,13 @@ public class SessionExportManager {
                         : calculateMeanEma(effectiveEmaSeries);
                 String finalRetentionSign = resolveRetentionSign(finalAvgEma);
 
-                final double finalRtQl = (!Double.isNaN(serviceRtQl) && !Double.isInfinite(serviceRtQl))
-                        ? Math.max(0.0, serviceRtQl)
-                        : 0.0;
+                final double finalRtQl = computeSessionRtQlFromSnapshots(reportSnapshots);
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
-                            "[EXPORT_MANAGER] Итоговый RtQl: %.2f (тренировочных дампов: %d, финализировано: %.2f, переходов сегмент/сессия: %d/%d)",
+                            "[EXPORT_MANAGER] Итоговый RtQl (по микросрезам): %.2f | serviceRtQl: %.2f (тренировочных дампов: %d, финализировано: %.2f, переходов сегмент/сессия: %d/%d)",
                             finalRtQl,
+                            serviceRtQl,
                             serviceTrainingMacroDumpCount,
                             serviceFinalizedTrainingDumps,
                             serviceSegmentRtQlTransitions,
