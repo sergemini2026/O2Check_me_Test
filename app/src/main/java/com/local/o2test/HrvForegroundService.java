@@ -65,6 +65,9 @@ public class HrvForegroundService extends Service {
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
 
+    // Единый фасад производных метрик сессии (IA, RtQl, nRtQl, RtRt, PSTI)
+    private final SessionDerivedMetricsEngine derivedMetricsEngine = new SessionDerivedMetricsEngine();
+
     // Единый менеджер сессии для непрерывного сбора сырых RR-интервалов
     private final HrvSessionManager sessionManager = new HrvSessionManager();
 
@@ -144,13 +147,13 @@ public class HrvForegroundService extends Service {
     private final List<Double> sessionEmaSeries = Collections.synchronizedList(new ArrayList<>());
 
     // Состояние расчёта RtQl (полярные переходы CTp/CTd: +/+ <-> -/-)
-    private int rtQlPrevSign = 0;                // -1: (-/-), +1: (+/+), 0: нет опорной полярности / разрыв
-    private int rtQlCurrentRunLen = 0;           // длина текущей непрерывной серии микросрезов с переходами (>= 2 -> runLen - 1)
-    private int rtQlSegmentTransitions = 0;      // сумма переходов в текущем тренировочном сегменте (между PSTI)
-    private int rtQlSessionTotalTransitions = 0; // сумма переходов за все завершённые сегменты + текущий
-    private volatile int trainingMacroDumpCount = 0; // фактическое число завершённых тренировочных макро-дампов
-    private volatile int currentTrainingMicroSliceCount = 0; // 0..5 в текущем незавершённом тренировочном дампе
-    private volatile double finalizedTrainingDumps = 0.0;     // фиксируется в stopSessionRecording()
+    private int rtQlPrevSign = 0;
+    private int rtQlCurrentRunLen = 0;
+    private int rtQlSegmentTransitions = 0;
+    private int rtQlSessionTotalTransitions = 0;
+    private volatile int trainingMacroDumpCount = 0;
+    private volatile int currentTrainingMicroSliceCount = 0;
+    private volatile double finalizedTrainingDumps = 0.0;
     private volatile boolean sessionRtQlFinalized = false;
 
     // --- МАКРО-СЛОЙ И СЧЕТЧИКИ ИНДЕКСОВ ---
@@ -246,8 +249,8 @@ public class HrvForegroundService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
-        // Гарантируем нулевое/сброшенное состояние RtQl при старте процесса сервиса
         resetRtQlSession();
+        derivedMetricsEngine.resetSession();
 
         PowerManager powerManager = (PowerManager) getSystemService(Context.POWER_SERVICE);
         if (powerManager != null) {
@@ -393,6 +396,14 @@ public class HrvForegroundService extends Service {
         return callback;
     }
 
+    public SessionDerivedMetricsEngine getDerivedMetricsEngine() {
+        return derivedMetricsEngine;
+    }
+
+    public SessionDerivedMetricsEngine.DerivedMetricsSnapshot getDerivedMetricsSnapshot() {
+        return derivedMetricsEngine.snapshot();
+    }
+
     public int getCurrentDumpIndex() {
         return dumpCounter;
     }
@@ -421,17 +432,27 @@ public class HrvForegroundService extends Service {
 
     public List<Double> getSessionEmaSeries() {
         synchronized (sessionEmaSeries) {
-            return new ArrayList<>(sessionEmaSeries);
+            if (!sessionEmaSeries.isEmpty()) {
+                return new ArrayList<>(sessionEmaSeries);
+            }
         }
+        return derivedMetricsEngine.getEmaSeriesCopy();
     }
 
     public double getCurrentSessionRetentionRatePct() {
-        return HrvCalculator.calculateRetentionRatePct(getSessionEmaSeries(), HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+        List<Double> series = getSessionEmaSeries();
+        if (series.isEmpty()) {
+            return 0.0;
+        }
+        double raw = HrvCalculator.calculateRetentionRatePct(series, HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+        return SessionDerivedMetricsEngine.toDirectRtRt(raw);
     }
 
     public double getCurrentSessionAvgEma() {
         synchronized (sessionEmaSeries) {
-            if (sessionEmaSeries.isEmpty()) return 0.0;
+            if (sessionEmaSeries.isEmpty()) {
+                return derivedMetricsEngine.getCurrentSessionAvgEma();
+            }
             double sum = 0.0;
             int count = 0;
             for (Double val : sessionEmaSeries) {
@@ -448,9 +469,9 @@ public class HrvForegroundService extends Service {
         if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
             return 0;
         }
-        if (ctp > 0.0 && ctd > 0.0) return 1;   // +/+
-        if (ctp < 0.0 && ctd < 0.0) return -1;  // -/-
-        return 0;                               // +/- или -/+ или 0
+        if (ctp > 0.0 && ctd > 0.0) return 1;
+        if (ctp < 0.0 && ctd < 0.0) return -1;
+        return 0;
     }
 
     private void closeRtQlRunIfNeeded() {
@@ -477,31 +498,25 @@ public class HrvForegroundService extends Service {
         sessionRtQlFinalized = false;
     }
 
-    /**
-     * Текущее число переходов за активный сегмент (включая ещё не закрытую серию).
-     */
     public int getCurrentSegmentRtQlTransitions() {
         int active = (rtQlCurrentRunLen >= 2) ? (rtQlCurrentRunLen - 1) : 0;
         return rtQlSegmentTransitions + active;
     }
 
-    /**
-     * Суммарное число переходов по сессии (завершённые сегменты + текущий сегмент).
-     */
     public int getRtQlSessionTotalTransitions() {
         return rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions();
     }
 
-    /**
-     * Зафиксированное число тренировочных дампов (с учётом порога хвоста >= 2 микросрезов).
-     */
+    public int getCurrentNRtQl() {
+        int fromEngine = derivedMetricsEngine.getCurrentNRtQl();
+        int fromCounters = getRtQlSessionTotalTransitions();
+        return Math.max(fromEngine, fromCounters);
+    }
+
     public double getFinalizedTrainingDumps() {
         return finalizedTrainingDumps;
     }
 
-    /**
-     * Итоговый RtQl за сессию: сумма переходов / количество тренировочных дампов (хвост учитывается только при >= 2 микросрезах).
-     */
     public double getCurrentSessionRtQl() {
         int totalTransitions = rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions();
         int tailSlices = (currentTrainingMicroSliceCount >= 2)
@@ -517,35 +532,22 @@ public class HrvForegroundService extends Service {
         return trainingMacroDumpCount;
     }
 
-    /**
-     * Признак наличия актуальных данных RtQl в текущей сессии (используется UI для исключения некорректного вывода при старте).
-     */
     public boolean hasActiveRtQlData() {
         if (!isRecording) {
             return false;
         }
         return (rtQlSessionTotalTransitions + getCurrentSegmentRtQlTransitions()) > 0
                 || trainingMacroDumpCount > 0
-                || currentTrainingMicroSliceCount >= 2;
+                || currentTrainingMicroSliceCount >= 2
+                || derivedMetricsEngine.getCurrentNRtQl() > 0;
     }
 
-    /**
-     * Перевод числового индекса RtQl в процентное соотношение от базового максимума 5.0 (0..100%).
-     */
     public static int calculateRtQlPercent(double rtQl) {
-        if (Double.isNaN(rtQl) || Double.isInfinite(rtQl) || rtQl <= 0.0) {
-            return 0;
-        }
-        double pct = (rtQl / 5.0) * 100.0;
-        return (int) Math.round(Math.max(0.0, Math.min(100.0, pct)));
+        return SessionDerivedMetricsEngine.calculateRtQlPercent(rtQl);
     }
 
-    /**
-     * Единый формат вывода RtQl: "[A] [B]%" (числовое значение и процентное соотношение).
-     */
     public static String formatRtQlBracketed(double rtQl) {
-        double safeVal = (Double.isNaN(rtQl) || Double.isInfinite(rtQl)) ? 0.0 : Math.max(0.0, rtQl);
-        return String.format(Locale.US, "[%.2f] [%d]%%", safeVal, calculateRtQlPercent(safeVal));
+        return SessionDerivedMetricsEngine.formatRtQlBracketed(rtQl);
     }
 
     public void setPresetPattern(int targetX) {
@@ -556,9 +558,6 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Установка соотношения фаз дыхательного цикла ("1/1" или "1/2").
-     */
     public synchronized void setBreathRatio(String ratio) {
         String normalized = ("1/2".equals(ratio != null ? ratio.trim() : "")) ? "1/2" : "1/1";
         this.currentBreathRatio = normalized;
@@ -574,9 +573,6 @@ public class HrvForegroundService extends Service {
         return currentBreathRatio;
     }
 
-    /**
-     * Управление фоновой UDP-трансляцией состояния и метрик на порт 45678.
-     */
     public void setUdpBroadcastActive(boolean active) {
         udpBroadcastEnabled.set(active);
         if (active) {
@@ -615,11 +611,11 @@ public class HrvForegroundService extends Service {
         if (rmssdStr != null && !rmssdStr.trim().isEmpty()) {
             this.serviceCachedRmssd = rmssdStr.trim();
         }
+        if (!Double.isNaN(pstiScore) && !Double.isInfinite(pstiScore) && pstiScore > 0.0) {
+            derivedMetricsEngine.onPstiDumpEvaluated(pstiScore, lfHfVal);
+        }
     }
 
-    /**
-     * Перегрузка обновления контекста UDP с явным номером текущего собираемого блока (1..blockTotal).
-     */
     public void updateUdpSessionContext(
             String workoutMode,
             int currentBlockNum,
@@ -673,7 +669,7 @@ public class HrvForegroundService extends Service {
         double ctdVal = isPstiPhase ? Double.NaN : previousCycleDeviation;
         double rtRtVal = isPstiPhase
                 ? Double.NaN
-                : HrvCalculator.calculateRetentionRatePct(getSessionEmaSeries(), HrvCalculator.DEFAULT_RETENTION_THRESHOLD);
+                : getCurrentSessionRetentionRatePct();
 
         ScheduledExecutorService exec = udpScheduler;
         if (exec == null || exec.isShutdown() || exec.isTerminated()) {
@@ -876,7 +872,7 @@ public class HrvForegroundService extends Service {
                 json.put("ctd", ctdVal);
             }
             if (!Double.isNaN(rtRtVal) && !Double.isInfinite(rtRtVal)) {
-                json.put("rtRt", rtRtVal);
+                json.put("rtRt", SessionDerivedMetricsEngine.toDirectRtRt(rtRtVal));
             }
 
             byte[] payloadBytes = json.toString().getBytes(StandardCharsets.UTF_8);
@@ -973,10 +969,6 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Возвращает true, только если запись активна, не идёт фаза PSTI, не включён режим без модуляции,
-     * контур отмечен активным и сам serviceMasterClock действительно запущен.
-     */
     public boolean isClockContourRunning() {
         if (!isRecording || isPostiTraceActive || withoutModulationMode) {
             return false;
@@ -987,17 +979,10 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Обновляет внешний слушатель тиков без остановки уже работающего тактового и аудиоконтура.
-     */
     public void setTickListener(MasterClock.MasterClockListener tickListener) {
         this.activeTickListener = tickListener;
     }
 
-    /**
-     * Проверяет, что при активном тактовом контуре аниматор MasterClock продолжает выдавать тики
-     * после отключения/включения дисплея, и при необходимости возобновляет его.
-     */
     public void ensureClockAnimatorRunning() {
         if (!isRecording || isPostiTraceActive || withoutModulationMode) {
             return;
@@ -1020,9 +1005,9 @@ public class HrvForegroundService extends Service {
         startAudioAndClock(this, resumePhase, this.activeTickListener);
     }
 
-    // Устанавливает признак работы без модуляции и синхронизирует состояние аудио- и тактового контура
     public void setWithoutModulationMode(boolean active) {
         this.withoutModulationMode = active;
+        derivedMetricsEngine.onWithoutModulationChanged(active);
         if (DEBUG) {
             Log.d(TAG, "[WITHOUT_MODULATION] Состояние режима без модуляции в сервисе: " + active);
         }
@@ -1035,23 +1020,21 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    // Возвращает актуальный признак режима без модуляции в сервисе
     public boolean isWithoutModulationMode() {
         return withoutModulationMode;
     }
 
     public void setCalibrationCompleted(boolean completed) {
         this.calibrationCompleted = completed;
+        if (completed) {
+            derivedMetricsEngine.onCalibrationCompleted(serviceLastLfHfNumeric);
+        }
     }
 
     public boolean isCalibrationCompleted() {
         return calibrationCompleted;
     }
 
-    /**
-     * Единый флаг наличия модуляции для логики RtRt:
-     * false — до завершения первых 100 интервалов, при активном Тесте PSTI или при активной кнопке без модуляции.
-     */
     public boolean isModulationEnabled() {
         return isRecording && calibrationCompleted && !isPostiTraceActive && !withoutModulationMode;
     }
@@ -1234,7 +1217,6 @@ public class HrvForegroundService extends Service {
             long periodMs = Math.max(MIN_MODULATION_PERIOD_MS,
                     Math.min(MAX_MODULATION_PERIOD_MS, currentModulationPeriodMs));
 
-            // Резервный ход фазы по монотонной шкале времени при паузе/остановке аниматора при выключенном дисплее
             if (lastPhaseAnchorElapsedMs > 0L && nowElapsed > lastPhaseAnchorElapsedMs) {
                 long deltaMs = nowElapsed - lastPhaseAnchorElapsedMs;
                 float expectedAdvance = (float) (((double) deltaMs % (double) periodMs) / (double) periodMs);
@@ -1269,7 +1251,6 @@ public class HrvForegroundService extends Service {
         synchronized (contourLock) {
             if (hasMicroContourBaseline) {
                 float prev = normalizePhase01(lastMicroContourPhase);
-                // Фиксируем пересечение нулевой границы контура (монотонный счётчик оборотов)
                 if (prev - norm > 0.5f) {
                     contourTotalFullCycles++;
                     contourCompletedFullCycles = contourTotalFullCycles;
@@ -1311,9 +1292,6 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Переводит фазу, вычисленную от начала буфера (t = 0 внутри rrList), к моменту конца буфера (t = totalMs).
-     */
     public static float shiftPhaseToWindowEnd(float startPhase, long totalWindowMs, long periodMs) {
         float normStart = startPhase % 1.0f;
         if (normStart < 0f) {
@@ -1344,6 +1322,7 @@ public class HrvForegroundService extends Service {
 
     public void startSessionRecording() {
         sessionManager.resetSession();
+        derivedMetricsEngine.resetSession();
         synchronized (rawSessionDataPoints) { rawSessionDataPoints.clear(); }
         synchronized (trainingDataPoints) { trainingDataPoints.clear(); }
         synchronized (testDataPoints) { testDataPoints.clear(); }
@@ -1401,6 +1380,7 @@ public class HrvForegroundService extends Service {
         finalizedTrainingDumps = trainingMacroDumpCount + (tailSlices / 6.0);
         sessionRtQlFinalized = true;
         currentTrainingMicroSliceCount = 0;
+        derivedMetricsEngine.finalizeSession();
 
         isRecording = false;
         calibrationCompleted = false;
@@ -1413,7 +1393,6 @@ public class HrvForegroundService extends Service {
         stopUdpBroadcastScheduler();
         stopAudioAndClock();
 
-        // Сбрасываем счётчики активного сегмента RtQl после фиксации итогового значения сессии
         rtQlPrevSign = 0;
         rtQlCurrentRunLen = 0;
         rtQlSegmentTransitions = 0;
@@ -1466,6 +1445,7 @@ public class HrvForegroundService extends Service {
         rtQlSessionTotalTransitions += rtQlSegmentTransitions;
         rtQlSegmentTransitions = 0;
         currentTrainingMicroSliceCount = 0;
+        derivedMetricsEngine.onPstiPhaseStarted();
 
         withoutModulationMode = false;
         suppressStalePhaseCorrection = false;
@@ -1485,6 +1465,7 @@ public class HrvForegroundService extends Service {
     public void stopPostiRecording() {
         isPostiTraceActive = false;
         postiCompletionTriggered = false;
+        derivedMetricsEngine.onPstiPhaseCompleted();
         resetPhaseCycleBuffers();
         synchronized (cleanTestRrBuffer) {
             cleanTestRrBuffer.clear();
@@ -1553,7 +1534,6 @@ public class HrvForegroundService extends Service {
         sessionManager.addRrInterval(rrMs);
 
         if (rrMs > 300 && rrMs < 2000) {
-            // 1. МИКРО-УРОВЕНЬ: Скользящее окно (150/50 RR)
             synchronized (slidingWindowList) {
                 slidingWindowList.add(rrMs);
                 while (slidingWindowList.size() > WINDOW_SIZE) {
@@ -1567,10 +1547,8 @@ public class HrvForegroundService extends Service {
                 }
             }
 
-            // 1b. Независимые (неперекрывающиеся) окна по 150 RR для расчёта PSTI по средним
             accumulateCleanPstiWindow(rrMs, isPostiTraceActive);
 
-            // 2. Оценка фазы волны по 5 циклам из 10-секундного буфера (~50 RR) - только во время тренировки
             if (!isPostiTraceActive) {
                 List<Integer> fiveCycleCopy = null;
                 int fiveCycleMsCopy = 0;
@@ -1606,7 +1584,6 @@ public class HrvForegroundService extends Service {
                 }
             }
 
-            // 3. МАКРО-УРОВЕНЬ: Накопление 300 RR для макро-дампа
             int rrCount;
             int currentHr = 0;
             boolean shouldNotifyProgress = false;
@@ -1672,6 +1649,7 @@ public class HrvForegroundService extends Service {
                         synchronized (targetLfHfList) {
                             targetLfHfList.add(metrics.lfHfRatio);
                         }
+                        derivedMetricsEngine.onCleanPstiWindowEvaluated(pstiPhase, metrics.lfHfRatio);
                         if (DEBUG) {
                             Log.d(TAG, String.format(Locale.US,
                                     "[PSTI_CLEAN_150] Завершено чистое окно 150 RR (%s, всего окон: %d) | LF/HF: %.4f",
@@ -1709,7 +1687,6 @@ public class HrvForegroundService extends Service {
             if (metrics != null && metrics.isValid) {
                 boolean wasPstiPhase = isPstiPhaseActive();
 
-                // Номер завершённого тренировочного блока в диапазоне 1..trainingTargetX; для фазы PSTI фиксируем 1
                 int completedBlockNumber = wasPstiPhase
                         ? 1
                         : Math.min(trainingTargetX, Math.max(1, currentBlockNumber));
@@ -1734,7 +1711,6 @@ public class HrvForegroundService extends Service {
                         : 100.0;
                 serviceLastIaNumeric = iaPct;
 
-                // Усреднённая EMA по микросрезам завершённого макродампа
                 double macroAvgEma = 0.0;
                 synchronized (currentMacroDumpEmaList) {
                     if (!currentMacroDumpEmaList.isEmpty()) {
@@ -1753,16 +1729,14 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
-                // Точный момент завершения макро-дампа (мастер-таймлайн Room)
                 long dumpEndTime = System.currentTimeMillis();
 
-                // Автономное формирование неизменяемого SessionSnapshot с текущим сквозным dumpIndex и breathRatio
                 SessionSnapshot dumpSnapshot = new SessionSnapshot(
                         dumpEndTime,
                         metrics,
                         currentModulationSec,
                         wasPstiPhase,
-                        true,  // isMacroDump = true
+                        true,
                         snapshotWithoutModulation,
                         sliceCounter,
                         dumpCounter,
@@ -1774,17 +1748,24 @@ public class HrvForegroundService extends Service {
                         macroAvgEma
                 );
 
+                List<SessionSnapshot> bufferCopyForEngine;
                 synchronized (snapshotBuffer) {
                     snapshotBuffer.add(dumpSnapshot);
+                    bufferCopyForEngine = new ArrayList<>(snapshotBuffer);
                 }
 
-                // Нарезка и маршрутизация DataPoint строго по временным границам макро-дампа
-                sliceAndRouteDataPoints(currentDumpStartTime, dumpEndTime, wasPstiPhase);
+                derivedMetricsEngine.onMacroDumpCompleted(
+                        wasPstiPhase,
+                        snapshotWithoutModulation,
+                        metrics.lfPower,
+                        metrics.hfPower,
+                        metrics.lfHfRatio,
+                        bufferCopyForEngine
+                );
 
-                // Смещаем границу начала следующего дампа на текущую точку завершения
+                sliceAndRouteDataPoints(currentDumpStartTime, dumpEndTime, wasPstiPhase);
                 currentDumpStartTime = dumpEndTime;
 
-                // Определяем следующую фазу заранее для передачи в QuantumContext (устранение гонки потоков)
                 boolean nextIsPstiPhase;
                 if (wasPstiPhase) {
                     nextIsPstiPhase = false;
@@ -1794,27 +1775,23 @@ public class HrvForegroundService extends Service {
                     nextIsPstiPhase = false;
                 }
 
-                // Автономное переключение фаз и номера текущего собираемого блока внутри сервиса ДО вызова колбэка
                 if (wasPstiPhase) {
                     stopPostiRecording();
-                    // После завершения PSTI следующий собираемый тренировочный блок — №1
                     currentBlockNumber = 1;
                     if (DEBUG) {
                         Log.d(TAG, String.format(Locale.US, "[PSTI] Завершён макро-дамп теста PSTI (Dump #%d) | Финальный LF/HF дампа: %.4f",
                                 dumpCounter, metrics.lfHfRatio));
                     }
                 } else if (isTrainingCycleComplete) {
-                    // Тренировочный цикл завершён: переходим в фазу PSTI, счётчик блоков сбрасываем в 1
                     currentBlockNumber = 1;
                     startPostiRecording();
                 } else {
-                    // Промежуточный тренировочный блок закрыт: переводим счётчик на следующий собираемый блок
                     currentBlockNumber = Math.min(trainingTargetX, completedBlockNumber + 1);
                 }
 
                 if (DEBUG) {
-                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f | RtQl: %s",
-                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma, formatRtQlBracketed(getCurrentSessionRtQl())));
+                    Log.d(TAG, String.format(Locale.US, "[HRV_SERVICE] [МАКРО-ДАМП] Сформирован дамп (Dump #%d, PSTI phase: %b) | Без модуляции: %b | Блок %d/%d | RMSSD: %.1f ms | LF/HF: %.2f | Фаза (цикл): %.2f | Ratio: %s | MacroAvgEMA: %.4f | %s",
+                            dumpCounter, wasPstiPhase, snapshotWithoutModulation, completedBlockNumber, trainingTargetX, metrics.rmssd, metrics.lfHfRatio, macroPhase, snapshotBreathRatio, macroAvgEma, SessionDerivedMetricsEngine.formatNRtQl(getCurrentNRtQl())));
                 }
 
                 if (callback != null) {
@@ -1826,7 +1803,6 @@ public class HrvForegroundService extends Service {
                     callback.onMacroDumpCompleted(avgHr, metrics, TARGET_MACRO_RR_COUNT, quantum);
                 }
 
-                // Очищаем выборки микросрезов и чистых 150-RR окон при старте нового тренировочного цикла после PSTI
                 if (wasPstiPhase) {
                     synchronized (trainingMicroSliceLfHfList) {
                         trainingMicroSliceLfHfList.clear();
@@ -1842,7 +1818,6 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
-                // Инкремент сквозного счетчика дампов
                 dumpCounter++;
 
                 if (callback != null) {
@@ -1854,10 +1829,6 @@ public class HrvForegroundService extends Service {
         }
     }
 
-    /**
-     * Нарезка и маршрутизация секундных точек DataPoint по временным рамкам макро-дампа.
-     * Отсекает лишние хвосты на стыках и распределяет данные в целевые списки.
-     */
     private void sliceAndRouteDataPoints(long startTime, long endTime, boolean isPsti) {
         synchronized (rawSessionDataPoints) {
             List<DataPoint> sliceList = new ArrayList<>();
@@ -1885,7 +1856,6 @@ public class HrvForegroundService extends Service {
     }
 
     private void evaluateCyclePhaseCorrection(List<Integer> cycleRrList, int totalMs) {
-        // Минимальный объем выборки для расчета фазы — 30 RR
         if (cycleRrList == null || cycleRrList.size() < 30) return;
         int rrCount = cycleRrList.size();
         long periodSnapshot = currentModulationPeriodMs;
@@ -1944,8 +1914,6 @@ public class HrvForegroundService extends Service {
 
                     startContourPhase = normalizePhase01(lastMicroContourPhase);
                     windowDurationMs = Math.max(0L, sliceTimestampMs - lastMicroSliceTimestampMs);
-
-                    // Монотонное приращение полных циклов между границами соседних микросрезов
                     fullCyclesInSlice = Math.max(0, contourTotalFullCycles - lastMicroSliceTotalCycles);
 
                     lastMicroSliceTimestampMs = sliceTimestampMs;
@@ -1985,7 +1953,6 @@ public class HrvForegroundService extends Service {
                         rtQlCurrentRunLen++;
                         rtQlPrevSign = sign;
                     } else {
-                        // Знак сохранился (+/+ -> +/+ или -/- -> -/-): закрываем старую серию и начинаем новую с текущей строки
                         closeRtQlRunIfNeeded();
                         rtQlPrevSign = sign;
                         rtQlCurrentRunLen = 1;
@@ -2015,6 +1982,19 @@ public class HrvForegroundService extends Service {
                     }
                 }
 
+                derivedMetricsEngine.onMicroSlice(
+                        isPostiTraceActive,
+                        withoutModulationMode,
+                        modulationEnabled,
+                        metrics.lfPower,
+                        metrics.hfPower,
+                        metrics.lfHfRatio,
+                        cycleIaPct,
+                        trendDelta,
+                        currentDeviation,
+                        currentCycleEma
+                );
+
                 serviceLastLfHfNumeric = metrics.lfHfRatio;
                 serviceLastTpNumeric = metrics.totalPower;
                 serviceLastIaNumeric = (metrics.lfPower + metrics.hfPower > 0.0)
@@ -2029,7 +2009,7 @@ public class HrvForegroundService extends Service {
                         metrics,
                         currentModulationSec,
                         isPostiTraceActive,
-                        false, // isMacroDump = false (микро-срез)
+                        false,
                         withoutModulationMode,
                         sliceCounter,
                         dumpCounter,
