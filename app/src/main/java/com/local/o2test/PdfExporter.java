@@ -1320,9 +1320,11 @@ public class PdfExporter {
             document.close();
 
             File internalDir = context.getExternalFilesDir(null);
-            if (internalDir != null && !internalDir.exists()) internalDir.mkdirs();
-            File internalFile = new File(internalDir, fileName);
-            copyFile(pdfFile, internalFile);
+            if (internalDir != null) {
+                if (!internalDir.exists()) internalDir.mkdirs();
+                File internalFile = new File(internalDir, fileName);
+                copyFile(pdfFile, internalFile);
+            }
 
             if (callback != null) {
                 callback.onSuccess(pdfFile.getAbsolutePath(), fileName);
