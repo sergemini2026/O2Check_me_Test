@@ -123,6 +123,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private String cachedTp = "--";
     private String cachedIa = "--";
     private String cachedCtPair = "--/--";
+    private String cachedNRtQl = "--";
     private String cachedRtRt = "--";
     private String cachedPhim = "--";
 
@@ -253,6 +254,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 lastCtdNumeric = Double.NaN;
                 lastRtRtNumeric = Double.NaN;
                 cachedCtPair = "--/--";
+                cachedNRtQl = "--";
                 cachedRtRt = "--";
             }
             refreshTwoLineMetricsUi();
@@ -502,7 +504,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     /**
-     * Синхронизация CTp/CTd и отображаемого RtRt из активного сервиса.
+     * Синхронизация CTp/CTd, nRtQl и отображаемого RtRt из активного сервиса.
      * Во время фазы "Тест PSTI" параметры оценки модуляции не рассчитываются и не выводятся (--/-- и --).
      */
     private void syncCycleMetricsFromService() {
@@ -511,6 +513,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             lastCtdNumeric = Double.NaN;
             lastRtRtNumeric = Double.NaN;
             cachedCtPair = "--/--";
+            cachedNRtQl = "--";
             cachedRtRt = "--";
             return;
         }
@@ -522,6 +525,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             lastCtdNumeric = Double.NaN;
             lastRtRtNumeric = Double.NaN;
             cachedCtPair = "--/--";
+            cachedNRtQl = "--";
             cachedRtRt = "--";
             return;
         }
@@ -545,6 +549,9 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
             cachedCtPair = String.format(Locale.US, "--/%+.3f", ctd);
         }
 
+        int nRtQl = hrvService.getCurrentNRtQl();
+        cachedNRtQl = String.valueOf(Math.max(0, nRtQl));
+
         double rawRtRtDisplay = computeDynamicRtRtPct(currentEma);
         if (!Double.isNaN(rawRtRtDisplay) && !Double.isInfinite(rawRtRtDisplay)) {
             lastRtRtNumeric = rawRtRtDisplay;
@@ -561,6 +568,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     private void refreshTwoLineMetricsUi() {
         if (ui == null) return;
         String iaFormatted = formatIaForHrvLine(cachedIa);
+        String ctWithNRtQl = String.format(Locale.US, "%s | nRtQl %s", cachedCtPair, cachedNRtQl);
         UiBuilder.updateTwoLineMetrics(
                 ui.tvHrvMetrics,
                 ui.tvCycleMetrics,
@@ -568,7 +576,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                 cachedPnn50,
                 cachedLfHf,
                 cachedTp,
-                cachedCtPair,
+                ctWithNRtQl,
                 cachedRtRt,
                 iaFormatted
         );
@@ -1298,7 +1306,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         // 2. Восстановление статуса авторизации и кнопок
         setInterfaceAuthorizedState(isProfileAuthorized);
 
-        // 3. Восстановление метрик ВСР, второй строки (CTp/CTd, RtRt, IA) и PhM из кэшей
+        // 3. Восстановление метрик ВСР, второй строки (CTp/CTd, nRtQl, RtRt, IA) и PhM из кэшей
         syncCycleMetricsFromService();
         refreshTwoLineMetricsUi();
         updatePhimIndexDisplay(cachedPhim);
@@ -1513,19 +1521,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
     }
 
     private String buildRtQlStatusSuffix() {
-        if (!isRecording || !isBound || hrvService == null) {
-            return "";
-        }
-        // Скрываем RtQl при старте/остановке до появления актуальных данных в активной сессии
-        if (!hrvService.hasActiveRtQlData()) {
-            return "";
-        }
-        double rtQl = hrvService.getCurrentSessionRtQl();
-        if (Double.isNaN(rtQl) || Double.isInfinite(rtQl)) {
-            return "";
-        }
-        // Единый формат по ТЗ: " RtQl [A] [B]%"
-        return " RtQl " + HrvForegroundService.formatRtQlBracketed(rtQl);
+        return "";
     }
 
     private void updateRightPanelStatus() {
@@ -1638,6 +1634,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
 
                 setInterfaceAuthorizedState(true);
                 cachedCtPair = "--/--";
+                cachedNRtQl = "--";
                 cachedRtRt = "--";
                 lastCtpNumeric = Double.NaN;
                 lastCtdNumeric = Double.NaN;
@@ -1681,6 +1678,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
                     isProfileAuthorized = false;
                     isTrainingSelected = false;
                     cachedCtPair = "--/--";
+                    cachedNRtQl = "--";
                     cachedRtRt = "--";
                     lastPhimNumeric = Double.NaN;
                     lastLfHfNumeric = Double.NaN;
@@ -1773,6 +1771,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         lastCtdNumeric = Double.NaN;
         lastRtRtNumeric = Double.NaN;
         cachedCtPair = "--/--";
+        cachedNRtQl = "--";
         cachedRtRt = "--";
         lastSessionSummaryText = "";
 
@@ -1934,6 +1933,7 @@ public class MainActivity extends Activity implements O2BleManager.BleListener {
         lastCtdNumeric = Double.NaN;
         lastRtRtNumeric = Double.NaN;
         cachedCtPair = "--/--";
+        cachedNRtQl = "--";
         cachedRtRt = "--";
 
         currentBreathRatio = "1/1";
