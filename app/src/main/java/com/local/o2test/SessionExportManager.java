@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Environment;
+import android.os.Handler;
 import android.text.Layout;
 import android.text.SpannableString;
 import android.text.style.AlignmentSpan;
@@ -79,10 +80,7 @@ public class SessionExportManager {
 
     // Возвращает прямое значение RtRt в диапазоне [0.0..100.0]
     private static double toDirectRtRt(double rawRtRt) {
-        if (Double.isNaN(rawRtRt) || Double.isInfinite(rawRtRt)) {
-            return Double.NaN;
-        }
-        return Math.max(0.0, Math.min(100.0, rawRtRt));
+        return SessionDerivedMetricsEngine.toDirectRtRt(rawRtRt);
     }
 
     // Форматирует прямое значение RtRt в строку
@@ -95,50 +93,11 @@ public class SessionExportManager {
     }
 
     private static int resolveCtPolarity(double ctp, double ctd) {
-        if (Double.isNaN(ctp) || Double.isInfinite(ctp) || Double.isNaN(ctd) || Double.isInfinite(ctd)) {
-            return 0;
-        }
-        double ctpRounded = Math.round(ctp * 100.0) / 100.0;
-        double ctdRounded = Math.round(ctd * 100.0) / 100.0;
-        if (ctpRounded > 0.0 && ctdRounded > 0.0) {
-            return 1;
-        }
-        if (ctpRounded < 0.0 && ctdRounded < 0.0) {
-            return -1;
-        }
-        return 0;
+        return SessionDerivedMetricsEngine.resolveCtPolarity(ctp, ctd);
     }
 
     private static double computeSessionRtQlFromSnapshots(List<HrvSnapshotEntity> snapshots) {
-        if (snapshots == null || snapshots.isEmpty()) {
-            return 0.0;
-        }
-
-        int modulatedSlicesCount = 0;
-        int transitions = 0;
-        int prevPolarity = 0;
-
-        for (HrvSnapshotEntity s : snapshots) {
-            if (s == null || s.isPstiPhase() || s.isMacroDump() || s.isWithoutModulation()) {
-                continue;
-            }
-            modulatedSlicesCount++;
-
-            int pol = resolveCtPolarity(s.getCtp(), s.getCtd());
-            if (pol != 0 && prevPolarity != 0 && pol != prevPolarity) {
-                transitions++;
-            }
-            if (pol != 0) {
-                prevPolarity = pol;
-            }
-        }
-
-        if (transitions == 0 || modulatedSlicesCount <= 0) {
-            return 0.0;
-        }
-
-        double dumpsCount = modulatedSlicesCount / 6.0;
-        return transitions / dumpsCount;
+        return SessionDerivedMetricsEngine.computeSessionRtQlFromSnapshots(snapshots);
     }
 
     private static SpannableString getCenteredTitle(String title) {
@@ -260,11 +219,14 @@ public class SessionExportManager {
         final double lastPstiLfHfRatio = lastPstiRmssdRatio;
         if (activeProfileId == -1L) {
             if (callback != null) {
-                android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                Handler mainHandler = new Handler(context.getMainLooper());
                 mainHandler.post(() -> callback.onExportFinished(false));
             }
             return;
         }
+
+        final SessionDerivedMetricsEngine derivedEngine =
+                (isBound && hrvService != null) ? hrvService.getDerivedMetricsEngine() : null;
 
         final List<SessionSnapshot> capturedSnapshots;
         final List<Double> serviceEmaSeries;
@@ -303,7 +265,7 @@ public class SessionExportManager {
         final String customPath = profileDir.getAbsolutePath();
 
         dbExecutor.execute(() -> {
-            android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+            Handler mainHandler = new Handler(context.getMainLooper());
             try {
                 AppDatabase db = AppDatabase.getInstance(context.getApplicationContext());
                 long rawEndTime = System.currentTimeMillis();
@@ -377,6 +339,10 @@ public class SessionExportManager {
 
                 final List<HrvSnapshotEntity> reportSnapshots = groupAndSortSlicesByDumpIndexAndTime(rawReportSnapshots);
 
+                if (derivedEngine != null) {
+                    derivedEngine.syncNRtQlFromEntitySnapshots(reportSnapshots);
+                }
+
                 // Единый расчёт сводных агрегатов, данных отчёта и клинического заключения в фоновом потоке БД
                 final PdfReportComputedData computedReportData = computePdfReportData(
                         reportSnapshots,
@@ -396,20 +362,55 @@ public class SessionExportManager {
                             conclusionResult.source.name(), conclusionResult.title));
                 }
 
-                List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
+                double fallbackDirectRtRt = computeDirectMacroDumpRtRtPct(reportSnapshots);
+                double fallbackAvgEma = calculateMeanEma(
+                        (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues
+                );
 
-                double computedRawRtRt = Double.NaN;
-                if (!effectiveEmaSeries.isEmpty()) {
-                    computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
-                            effectiveEmaSeries,
-                            HrvCalculator.DEFAULT_RETENTION_THRESHOLD
+                final double finalRtRt;
+                final double finalAvgEma;
+                final double finalRtQl;
+
+                if (derivedEngine != null) {
+                    SessionDerivedMetricsEngine.ReportExportMetrics exportMetrics =
+                            derivedEngine.exportForReport(
+                                    serviceEmaSeries,
+                                    serviceAvgEma,
+                                    reportSnapshots,
+                                    fallbackDirectRtRt
+                            );
+                    finalRtRt = toDirectRtRt(
+                            Double.isNaN(exportMetrics.finalRtRt) ? fallbackDirectRtRt : exportMetrics.finalRtRt
                     );
+                    finalAvgEma = (!serviceEmaSeries.isEmpty())
+                            ? serviceAvgEma
+                            : (Double.isNaN(exportMetrics.finalAvgEma) ? fallbackAvgEma : exportMetrics.finalAvgEma);
+                    finalRtQl = exportMetrics.snapshotRtQl;
+
+                    if (DEBUG) {
+                        Log.d(TAG, String.format(Locale.US,
+                                "[EXPORT_MANAGER] Сверка с Engine: snapshotRtQl=%.2f, engineRtQl=%.2f, snapshotNRtQl=%d, engineNRtQl=%d",
+                                exportMetrics.snapshotRtQl,
+                                exportMetrics.engineRtQl,
+                                exportMetrics.snapshotNRtQl,
+                                exportMetrics.engineNRtQl));
+                    }
+                } else {
+                    List<Double> effectiveEmaSeries = (!serviceEmaSeries.isEmpty()) ? serviceEmaSeries : collectedEmaValues;
+                    double computedRawRtRt = Double.NaN;
+                    if (!effectiveEmaSeries.isEmpty()) {
+                        computedRawRtRt = HrvCalculator.calculateRetentionRatePct(
+                                effectiveEmaSeries,
+                                HrvCalculator.DEFAULT_RETENTION_THRESHOLD
+                        );
+                    }
+                    if (Double.isNaN(computedRawRtRt) || Double.isInfinite(computedRawRtRt)) {
+                        computedRawRtRt = Double.isNaN(fallbackDirectRtRt) ? 0.0 : fallbackDirectRtRt;
+                    }
+                    finalRtRt = toDirectRtRt(computedRawRtRt);
+                    finalAvgEma = (!serviceEmaSeries.isEmpty()) ? serviceAvgEma : fallbackAvgEma;
+                    finalRtQl = computeSessionRtQlFromSnapshots(reportSnapshots);
                 }
-                if (Double.isNaN(computedRawRtRt) || Double.isInfinite(computedRawRtRt)) {
-                    double fallbackDirectRtRt = computeDirectMacroDumpRtRtPct(reportSnapshots);
-                    computedRawRtRt = Double.isNaN(fallbackDirectRtRt) ? 0.0 : fallbackDirectRtRt;
-                }
-                final double finalRtRt = toDirectRtRt(computedRawRtRt);
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
@@ -417,12 +418,7 @@ public class SessionExportManager {
                             formatDirectRtRt(finalRtRt)));
                 }
 
-                double finalAvgEma = (!serviceEmaSeries.isEmpty())
-                        ? serviceAvgEma
-                        : calculateMeanEma(effectiveEmaSeries);
                 String finalRetentionSign = resolveRetentionSign(finalAvgEma);
-
-                final double finalRtQl = computeSessionRtQlFromSnapshots(reportSnapshots);
 
                 if (DEBUG) {
                     Log.d(TAG, String.format(Locale.US,
@@ -893,7 +889,7 @@ public class SessionExportManager {
                 try {
                     File dbFile = context.getDatabasePath("synergy_database");
                     if (!dbFile.exists()) {
-                        android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                        Handler mainHandler = new Handler(context.getMainLooper());
                         mainHandler.post(() -> Toast.makeText(context, "Файл базы данных не найден!", Toast.LENGTH_SHORT).show());
                         return;
                     }
@@ -947,7 +943,7 @@ public class SessionExportManager {
                     File oldShm = new File(exportDir, "o2test_backup.db-shm");
                     if (oldShm.exists()) oldShm.delete();
 
-                    android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                    Handler mainHandler = new Handler(context.getMainLooper());
                     mainHandler.post(() -> {
                         if (callback != null) {
                             callback.onLog("[БЭКАП] Полный архив успешно создан: " + backupFile.getAbsolutePath());
@@ -956,7 +952,7 @@ public class SessionExportManager {
                     });
                 } catch (Exception e) {
                     e.printStackTrace();
-                    android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                    Handler mainHandler = new Handler(context.getMainLooper());
                     mainHandler.post(() -> Toast.makeText(context, "Ошибка экспорта: " + e.getMessage(), Toast.LENGTH_LONG).show());
                 }
             });
@@ -990,7 +986,7 @@ public class SessionExportManager {
 
                         File extractedDb = new File(exportDir, "o2test_backup.db");
                         if (!extractedDb.exists()) {
-                            android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                            Handler mainHandler = new Handler(context.getMainLooper());
                             mainHandler.post(() -> Toast.makeText(context, "В архиве не найден файл базы данных!", Toast.LENGTH_LONG).show());
                             return;
                         }
@@ -1042,7 +1038,7 @@ public class SessionExportManager {
 
                         extractedDb.delete();
 
-                        android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                        Handler mainHandler = new Handler(context.getMainLooper());
                         mainHandler.post(() -> {
                             if (callback != null) {
                                 callback.onLog("[БЭКАП] База данных и отчеты сессий успешно восстановлены из архива.");
@@ -1054,7 +1050,7 @@ public class SessionExportManager {
                             callback.onLog("[БЭКАП] Ошибка импорта базы данных: " + e.getMessage());
                         }
                         e.printStackTrace();
-                        android.os.Handler mainHandler = new android.os.Handler(context.getMainLooper());
+                        Handler mainHandler = new Handler(context.getMainLooper());
                         mainHandler.post(() -> Toast.makeText(context, "Ошибка импорта: " + e.getMessage(), Toast.LENGTH_LONG).show());
                     }
                 });
