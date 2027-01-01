@@ -655,15 +655,15 @@ public class SessionExportManager {
             if (!noMod) continue;
 
             double val = s.getLfHfRatio();
-            if (Double.isNaN(val) || Double.isInfinite(val) || val < 0.0) continue;
+            if (Double.isNaN(val) || Double.isInfinite(val) || val <= 0.0) continue;
 
             if (s.isPstiPhase() && hasBaseline && val > baselineLfHf) {
-                continue;
+                val = baselineLfHf;
             }
             sum += val;
             count++;
         }
-        return count > 0 ? (sum / count) : 0.0;
+        return count > 0 ? (sum / count) : (hasBaseline ? baselineLfHf : 0.0);
     }
 
     private static double computeMaxLfHf(List<HrvSnapshotEntity> logSnapshots, boolean[] phaseSlipRows) {
